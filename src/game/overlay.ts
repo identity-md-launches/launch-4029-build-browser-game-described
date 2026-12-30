@@ -14,6 +14,11 @@ export interface Marker { x: number; y: number; z: number; color: string; urgent
 /** A few words that rise under the crosshair when he has earned something. `age` is in seconds. */
 export interface Note { words: string; age: number }
 export const NOTE_SECONDS = 1.3;
+/** At most this many at once, this far apart. */
+export const NOTE_ROWS = 3;
+const NOTE_STEP = 22;
+/** What a row takes below its middle: half its backing and a little air. */
+const NOTE_ROOM = 12;
 
 export interface OverlayState {
   camera: THREE.PerspectiveCamera;
@@ -346,10 +351,16 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
     ctx.stroke();
     label(ctx, found ? 'Caught in the light' : 'Searchlight', w / 2, my - 54, tone, 1);
   }
+  // The newest is on top. On a phone on its side the free area ends sooner, so the rows start nearer the crosshair,
+  // but never on the searchlight's ring: with that up, the oldest wait until there is room.
+  const lastRow = layout.free.bottom - NOTE_ROOM;
+  const firstRow = Math.min(lastRow, Math.max(my + (state.exposure > 0.03 ? 54 : 24), Math.min(my + 58, lastRow - (NOTE_ROWS - 1) * NOTE_STEP)));
   let row = 0;
   for (const n of state.notes) {
+    const y = firstRow + row * NOTE_STEP;
+    if (y > lastRow) break;
     const t = n.age / NOTE_SECONDS;
-    label(ctx, n.words, w / 2, my + 58 + row * 22 - (state.reducedMotion ? 0 : t * 12), 'rgba(150, 226, 255, 1)', Math.min(1, (1 - t) * 3));
+    label(ctx, n.words, w / 2, y - (state.reducedMotion ? 0 : t * 12), 'rgba(150, 226, 255, 1)', Math.min(1, (1 - t) * 3));
     row += 1;
   }
   ctx.restore();

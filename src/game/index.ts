@@ -17,7 +17,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import type { Action, Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
+import type { Action, Game, GameDefinition, HudLayout, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { Airship, type Jammer, type ShipEvents } from './airship';
 import { createSound } from './audio';
 import { Balloons, CLOUD_RADIUS, type Balloon } from './balloons';
@@ -27,7 +27,7 @@ import { Drones, type DroneEvents, type Quarry } from './drones';
 import { Foes, type Foe, type FoeEvents } from './foes';
 import { buildGenerators, buildSignal, Line, Quills, THROW_RANGE, type QuillEvents } from './gear';
 import { buildHero } from './hero';
-import { clearOverlay, drawOverlay, NOTE_SECONDS, type Marker, type Note } from './overlay';
+import { clearOverlay, drawOverlay, NOTE_ROWS, NOTE_SECONDS, type Marker, type Note } from './overlay';
 import { Particles } from './particles';
 import { GLIDE, GRAPPLE_RANGE, Player, RUN, type PlayerEvents } from './player';
 import { CELL_HEALS, CELLS_NEEDED, COUNTED, GLARE, JAMMER_SHOCK, JAMMER_STRIKE, JAMMER_THROW, RESTART_BOOST, RESTART_BURN, RESTART_SECONDS, rulesFor, SHOCK_COST, SHOCK_REACH } from './rules';
@@ -158,13 +158,14 @@ function setup(kit: Kit): Game {
   /** Things said once a run, the first time they are of use. */
   const told = new Set<string>();
   const once = (id: string, words: string, seconds: number): void => { if (!told.has(id)) { told.add(id); tell(words, seconds); } };
-  /** Says why a press did nothing. Pressing again keeps the words up instead of stacking them. */
+  /** Says why a press did nothing. Pressing again brings the same words back to the first row instead of stacking them. */
   const refuse = (words: string): void => {
     sound.play('empty');
-    const said = notes.find((n) => n.words === words);
-    if (said) said.age = 0; else note(words);
+    const said = notes.findIndex((n) => n.words === words);
+    if (said >= 0) notes.splice(said, 1);
+    note(words);
   };
-  const note = (words: string): void => { notes.unshift({ words, age: 0 }); if (notes.length > 3) notes.length = 3; };
+  const note = (words: string): void => { notes.unshift({ words, age: 0 }); if (notes.length > NOTE_ROWS) notes.length = NOTE_ROWS; };
 
   const key = (input: InputState, action: Action): string => KEYS[action][input.device === 'touch' ? 2 : input.device === 'gamepad' ? 1 : 0];
   /** The same as the start of an instruction: a button on the screen is tapped. */
@@ -439,6 +440,8 @@ function setup(kit: Kit): Game {
   const finish = (won: boolean) => {
     if (over) return;
     over = true;
+    endLayout = null;
+    kit.hud.say('', 0); // a notice timing out behind the end screen would look like the way to the title (choseTitle)
     sound.crank(0);
     line.hide();
     quills.clear();
@@ -638,6 +641,22 @@ function setup(kit: Kit): Game {
 
   const markers: Marker[] = [];
   const alerts: Array<{ x: number; y: number; z: number; level: number }> = [];
+
+  /** The kit's layout while its end screen is up, and whether the view has changed size since it was read. */
+  let endLayout: HudLayout | null = null;
+  let resized = false;
+  kit.hud.onLayout(() => { resized = true; });
+  /**
+   * True once the player has left the end screen for the title. The kit calls idle() on both, but it clears its
+   * display on the way to the title, and layout() then hands back a new object though the view is the same size.
+   */
+  const choseTitle = (): boolean => {
+    const now = kit.hud.layout();
+    const left = endLayout !== null && now !== endLayout && !resized;
+    endLayout = now;
+    resized = false;
+    return left;
+  };
 
   /** The title: he stands on the edge of the first roof, over a dark city, with his Signal in the cloud. */
   const toPerch = () => {
@@ -978,7 +997,8 @@ function setup(kit: Kit): Game {
     },
     idle(dt: number) {
       // Title: he stands on the edge with the signal in the cloud. End: the city goes on without him.
-      if (started && !over) toPerch(); // he gave the run up from the pause screen
+      // He gave the run up from the pause screen, or left the end screen for the title.
+      if (started && (!over || choseTitle())) toPerch();
       hurtFlash = 0;
       gas = 0;
       const still = kit.reducedMotion;

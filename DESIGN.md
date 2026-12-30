@@ -129,7 +129,9 @@ The kit reports its layout every frame through `kit.hud.layout()`. `hudroom.ts` 
 The markers and arrows start from the left edge of `layout().free`, so a notch never covers one. The ledge bracket and
 the warnings are clipped to the free area with `keepClear`. The restart ring is moved instead of clipped: its centre
 stays 24px inside the free area and below the compass, so it shows for as long as Power is held, wherever the camera
-points. On an upright phone the
+points. Notices stack under the crosshair, the newest on top, up to three rows 22px apart. They start 58px below the
+centre, or higher where the free area ends sooner, and the oldest is left out rather than cut off or drawn on the
+searchlight's ring. On an upright phone the
 camera stands up to half as far back again and nearer the middle, and the title view tips down so the
 signal shows above the menu (`placeCamera` and `idle` in `index.ts`).
 
@@ -162,7 +164,7 @@ use the kit's radii.
 | Laughing gas | `balloons.ts`, `Balloons` | tied balloons, drifting ones after the first district, clouds that also work on goons |
 | Quills, line, generators, Signal | `gear.ts` | a wall stops every throw, and a balloon behind a building is never picked as the target |
 | Drawing | `render` in `index.ts` | the composer works in drawing-buffer pixels (its own pixel ratio is 1) and is rebuilt when the quality changes |
-| Title and end screens | `toPerch` and `idle` in `index.ts` | quitting returns him to the title perch; after a loss he falls if he was in the air, and goons and drones go back to their rounds; with reduced motion the camera holds still |
+| Title and end screens | `toPerch` and `idle` in `index.ts` | quitting, or Title on the end screen, returns him to the title perch; after a loss he falls if he was in the air, and goons and drones go back to their rounds; with reduced motion the camera holds still |
 | Rules | `rules.ts` | the numbers and what each difficulty changes |
 | Power cells | `cells.ts`, `Cells` | nine a night, seven needed; different roofs each run |
 | Drones | `drones.ts`, `Drones` | roam, chase, glare, lunge, dazed; they stay on the far side of him from the camera |
@@ -170,7 +172,7 @@ use the kit's radii.
 | Shock and flashes | `shock.ts`, `Shock` | one lamp serves every flash, so no light is ever added in play; also the wave from a restarted generator |
 | HUD read-outs | `index.ts` | meters: health, quills, charge, and grid in the last fight; counters: districts, score, and cells or jammers |
 | Overlay | `overlay.ts`, `drawOverlay` | states: ledge ready (blue, moving), ledge while the line winds in (small, grey, still) or none, suspicion, found, hurt, gas, restarting |
-| Answers to a refused press | `refuse` in `index.ts` | "Quills recharging", "Line winding in", "Not enough charge", with a sound; the Quills meter counts whole quills, so an empty bar means no throw |
+| Answers to a refused press | `refuse` in `index.ts` | "Quills recharging", "Line winding in", "Not enough charge", with a sound; asking again brings the same words back to the first row; the Quills meter counts whole quills, so an empty bar means no throw |
 | Sound | `audio.ts`, `createSound` | beds: wind by speed, rain by storm, strings by districts lit, drums when hunted, a steam-organ waltz near the airship, a heartbeat when badly hurt; 44 effects, panned to where they happen |
 
 Focus rings, keyboard order and button states on the menus are the kit's.
@@ -242,15 +244,36 @@ moved the player from place to place by script and kept his health up: it checks
 Open, and not fixable in `src/game`: a touch tap that begins and ends between two frames is lost, because
 `setTouchAction` in `src/platform/kit/input.ts` keeps no latch for touch as it does for keys. That file is protected.
 
+### Second revision, December 2026
+
+Old and new source were built with read-outs added and stepped frame by frame in headless Chromium, with the real kit
+and its real buttons. The test code is not delivered.
+
+| Check | Before | Now |
+| --- | --- | --- |
+| Title pressed on the end screen after a fall, a beating and a win | stayed on the ended run's scene; after a fall the camera never moved again | back at the title perch, twice in a row for each, and Play then starts a clean run |
+| End screen left alone for 3.5 s with a notice due to run out, then the view turned upright and back | end scene | still the end scene |
+| Three notices at 844 by 390, free area ending at 278 | second and third rows cut (text at 275 and 297) | rows at 222, 244 and 266, backing inside |
+| The same at 667 by 375, free area ending at 246 | all three cut | the newest two shown, whole |
+| Power refused a second time | words stayed on the third row | words move to the first row |
+| 390 by 844 and 1280 by 720 | three rows, whole | the same places |
+
+`npm run build` and `npx tsc --noEmit` pass on this source. The design probe on this export, with WebGL drawing
+skipped, passes 15 of 16 (the kit's menu card again). Pictures were looked at of the three notices at 844 by 390,
+390 by 844 and 1280 by 720, and of the title after a loss at 390 by 844. The full scripted run to a win was not repeated.
+A marker's distance can still show faintly behind a notice.
+
+The hero, villain, city and emblem are original by choice, so the title is not the one the commission used. See the README.
+
 ### Review by Better Interface domain
 
 | Domain | Coverage | Findings and fixes |
 | --- | --- | --- |
-| Accessibility | Checked: keyboard start, pause and resume; focus ring seen on Play; touch targets by the probe; reduced motion measured behind the menus and read in the source (`src/game/index.ts:172`, `src/game/index.ts:984`, `src/game/overlay.ts:85`), and it also stops the lightning flash (`src/game/weather.ts:165`). Not reviewed: screen reader, forced colours, 200% zoom | Open, medium: the page's viewport tag turns pinch zoom off (`index.html:5`). That file is the platform's and protected, so it was left. None open in the game's code |
-| Layout | Checked at 320, 390, 844 and 1280 wide | Open, low: a marker's distance can sit under the searchlight ring for a moment (`src/game/overlay.ts:339`) |
-| Writing | Checked: every line of help, warning and ending | Fixed, low: the Signal was written both with and without its capital (`src/game/index.ts:311`, `src/game/index.ts:343`, `src/game/index.ts:471`, `src/game/index.ts:933`). Left as it is: "Power" is a noun on a button, because the touch buttons take one short word and it has two uses |
-| Typography | Checked by the probe and in pictures | one overlay style, 13px (`src/game/overlay.ts:45`), unchanged |
-| Colors | Menu contrast passes in the probe. Not measured: text over the moving world | Fixed, low: the gas edge was green after the gas became pink (`src/game/overlay.ts`). Overlay labels sit on a dark backing (`src/game/overlay.ts:64`) and were judged by eye |
+| Accessibility | Checked: keyboard start, pause and resume; focus ring seen on Play; touch targets by the probe; reduced motion measured behind the menus and read in the source (`src/game/index.ts:173`, `src/game/index.ts:1004`, `src/game/overlay.ts:90`), and it also stops the lightning flash (`src/game/weather.ts:165`). Not reviewed: screen reader, forced colours, 200% zoom | Open, medium: the page's viewport tag turns pinch zoom off (`index.html:5`). That file is the platform's and protected, so it was left. None open in the game's code |
+| Layout | Checked at 320, 390, 844 and 1280 wide | Open, low: a marker's distance can sit under the searchlight ring for a moment (`src/game/overlay.ts:344`) |
+| Writing | Checked: every line of help, warning and ending | Fixed, low: the Signal was written both with and without its capital (`src/game/index.ts:312`, `src/game/index.ts:344`, `src/game/index.ts:474`, `src/game/index.ts:952`). Left as it is: "Power" is a noun on a button, because the touch buttons take one short word and it has two uses |
+| Typography | Checked by the probe and in pictures | one overlay style, 13px (`src/game/overlay.ts:50`), unchanged |
+| Colors | Menu contrast passes in the probe. Not measured: text over the moving world | Fixed, low: the gas edge was green after the gas became pink (`src/game/overlay.ts`). Overlay labels sit on a dark backing (`src/game/overlay.ts:69`) and were judged by eye |
 | UI | Checked in pictures | Fixed, medium: people and props seemed to float on the roofs; they now have a dark patch beneath them (`src/game/shade.ts`). Fixed, low: light columns had hard edges (`src/game/beams.ts`) |
 
 ### Known limits
