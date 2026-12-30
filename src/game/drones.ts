@@ -52,8 +52,8 @@ export class Drones {
   constructor(kit: Kit, scene: THREE.Scene, private city: City, private particles: Particles) {
     const plate = grainMaps(kit, 'metal', 521);
     const hull = new THREE.MeshStandardMaterial({ color: 0x2b6a6c, map: plate.map, bumpMap: plate.bump, bumpScale: 0.6, roughness: 0.4, metalness: 0.6 });
-    const trim = new THREE.MeshStandardMaterial({ color: 0xe07a2c, map: plate.map, roughness: 0.5, metalness: 0.35 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x20262c, map: plate.map, roughness: 0.55, metalness: 0.6 });
+    const trim = new THREE.MeshStandardMaterial({ color: 0xe07a2c, map: plate.map, bumpMap: plate.bump, bumpScale: 0.5, roughness: 0.5, metalness: 0.35 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x20262c, map: plate.map, bumpMap: plate.bump, bumpScale: 0.5, roughness: 0.55, metalness: 0.6 });
     const body = mergeGeometries([
       new THREE.SphereGeometry(0.52, 18, 12).scale(0.8, 0.62, 1.25),
       new THREE.ConeGeometry(0.2, 0.9, 10).rotateX(-Math.PI / 2).translate(0, 0.06, -0.95),

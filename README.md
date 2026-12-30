@@ -1,13 +1,17 @@
-# Gotham Blackout
+# Nightjar Blackout
 
-A 3D rooftop game for the browser, built on the Tokies game template. Glide and grapple across a dark city, carry
-power cells to three generators, and break the airship that guards the signal. A run takes about 3 to 6 minutes.
+A 3D rooftop game for the browser, built on the Tokies game template. You are the Nightjar, a line worker with a
+glider of feathers. Glide and grapple across blacked-out Vesper City, keep clear of the laughing-gas balloons, carry
+power cells to three generators, and break the airship that guards the Signal. A run takes about 3 to 6 minutes.
+
+The game was commissioned as "Gotham Blackout". Its hero, villain, city, emblem and name are original: the theme, the
+goal and the play follow the commission, and no existing character is drawn or named.
 
 | Action | Keyboard and mouse | Controller | Touch |
 | --- | --- | --- | --- |
 | Move, look | WASD, mouse | sticks | left thumb, drag |
 | Grapple | Left click | RT | Grapple |
-| Throw a batarang | Right click | LT | Throw |
+| Throw a quill | Right click | LT | Throw |
 | Leap, then glide | Space | A | Glide |
 | Strike | Shift | B | Strike |
 | Restart a generator, or let off a shock | E | X | Power |
@@ -25,7 +29,7 @@ One kit serves every kind of game. The brief of each job says which kind it is b
 (an adventure, an arcade game, a joke game, a puzzle, a calm place, or whatever its
 creator described) and with that how long a run is, how it ends and what it is scored on.
 
-The template's own sample, Lamplight, is replaced here by Gotham Blackout.
+The template's own sample, Lamplight, is replaced here by Nightjar Blackout.
 
 ## Run it
 

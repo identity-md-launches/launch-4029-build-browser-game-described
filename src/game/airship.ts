@@ -1,5 +1,5 @@
-// The Magpie: the airship that drains the city. It circles dark until enough of
-// Gotham is lit, then hunts for him with a searchlight. When the last district
+// The Calliope: Professor Folly's carnival airship, which drains the city. It circles dark until enough of
+// the city is lit, then hunts for him with a searchlight. When the last district
 // comes back it moors over the signal and lets down three jammers. Break them
 // and it limps off burning.
 import * as THREE from 'three';
@@ -55,12 +55,13 @@ void main() {
 function envelopeMap(kit: Kit): THREE.CanvasTexture {
   const canvas = kit.canvas2d(512, 512);
   const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
-  ctx.fillStyle = '#20242c';
+  ctx.fillStyle = '#2a2238';
   ctx.fillRect(0, 0, 512, 512);
-  // Pied like the bird: a pale band round the shoulders and a pale tail.
-  ctx.fillStyle = '#c9ced4';
-  ctx.fillRect(0, 300, 512, 86);
-  ctx.fillRect(0, 60, 512, 26);
+  // Big-top stripes at both ends, and a scalloped cream valance round the middle.
+  for (let k = 0; k < 16; k += 1) { ctx.fillStyle = k % 2 ? '#e6d3b4' : '#a8264e'; ctx.fillRect(k * 32, 0, 32, 120); ctx.fillRect(k * 32, 372, 32, 140); }
+  ctx.fillStyle = '#e6d3b4';
+  ctx.fillRect(0, 236, 512, 26);
+  for (let k = 0; k < 16; k += 1) { ctx.beginPath(); ctx.arc(k * 32 + 16, 262, 16, 0, Math.PI * 2); ctx.fill(); }
   const rand = makeRng(88);
   for (let n = 0; n < 900; n += 1) {
     ctx.fillStyle = `rgba(${rand() < 0.5 ? '0, 0, 0' : '160, 170, 190'}, ${(rand() * 0.09).toFixed(3)})`;
@@ -89,6 +90,7 @@ export class Airship {
   blind = 0;
   private group = new THREE.Group();
   private props: THREE.Mesh[] = [];
+  private bulbs: THREE.MeshStandardMaterial[] = [];
   private lamp: THREE.MeshStandardMaterial;
   private beam: THREE.Mesh;
   private beamMaterial: THREE.ShaderMaterial;
@@ -113,7 +115,7 @@ export class Airship {
     const plate = grainMaps(kit, 'metal', 531);
     const skin = new THREE.MeshStandardMaterial({ map: envelopeMap(kit), bumpMap: plate.bump, bumpScale: 1.4, roughness: 0.55, metalness: 0.2 });
     const steel = new THREE.MeshStandardMaterial({ color: 0x39414c, map: plate.map, bumpMap: plate.bump, bumpScale: 0.8, roughness: 0.5, metalness: 0.65 });
-    const brass = new THREE.MeshStandardMaterial({ color: 0xb8742c, map: plate.map, roughness: 0.4, metalness: 0.7 });
+    const brass = new THREE.MeshStandardMaterial({ color: 0xc8893c, map: plate.map, bumpMap: plate.bump, bumpScale: 0.6, roughness: 0.36, metalness: 0.7 });
     const outline: THREE.Vector2[] = [];
     for (let k = 0; k <= 22; k += 1) { const t = k / 22; outline.push(new THREE.Vector2(Math.max(0.02, 6.4 * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.78)), 0.62)), -25 + t * 50)); }
     const hull = new THREE.Mesh(new THREE.LatheGeometry(outline, 28).rotateX(Math.PI / 2), skin);
@@ -132,6 +134,18 @@ export class Airship {
     const lens = new THREE.Mesh(new THREE.SphereGeometry(0.95, 18, 12), this.lamp);
     lens.position.set(0, -9.2, 5);
     this.group.add(lens);
+    // Fairground bulbs along the flanks, chasing one another, and a rank of organ pipes at the bow.
+    const bulbs = (odd: number): THREE.BufferGeometry => mergeGeometries([-1, 1].flatMap((s) => Array.from({ length: 13 }, (_, k) => k * 2 + odd).map((k) => {
+      const t = 0.14 + (k / 26) * 0.72;
+      const round = 6.4 * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.78)), 0.62) + 0.1;
+      return new THREE.SphereGeometry(0.2, 8, 6).translate(s * round * 0.94, -round * 0.34, -25 + t * 50);
+    })));
+    for (const odd of [0, 1]) {
+      const material = new THREE.MeshStandardMaterial({ color: 0x3a2008, map: plate.map, emissive: odd ? 0xffc860 : 0xff7a9c, emissiveIntensity: 2, roughness: 0.3 });
+      this.bulbs.push(material);
+      this.group.add(new THREE.Mesh(bulbs(odd), material));
+    }
+    this.group.add(new THREE.Mesh(mergeGeometries([-3, -2, -1, 0, 1, 2, 3].map((k) => new THREE.CylinderGeometry(0.2, 0.2, 2.6 - Math.abs(k) * 0.45, 10).translate(k * 0.45, -5.9 - Math.abs(k) * 0.18, 8.6 - Math.abs(k) * 0.12))), brass));
     scene.add(this.group);
 
     this.beamMaterial = new THREE.ShaderMaterial({ uniforms: this.beamLook, vertexShader: BEAM_VERTEX, fragmentShader: BEAM_FRAGMENT, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
@@ -240,6 +254,8 @@ export class Airship {
     this.group.position.copy(this.at);
     this.group.rotation.set(this.state === 'flee' ? Math.min(0.3, this.age * 0.03) : 0, this.heading, this.roll + Math.sin(time * 0.6) * 0.015, 'YXZ');
     for (const p of this.props) p.rotation.z += dt * 17;
+    const failing = this.state === 'flee' ? Math.max(0, 1 - this.age * 0.12) : 1;
+    this.bulbs.forEach((m, n) => { m.emissiveIntensity = failing * (this.kit.reducedMotion ? 1.8 : Math.sin(time * 5 + n * Math.PI) > 0 ? 2.8 : 0.7); });
 
     this.light(dt, time, prey, events, glare);
 

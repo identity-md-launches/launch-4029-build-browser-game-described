@@ -1,4 +1,4 @@
-// How the Batman moves: running, jumping, gliding on the cape, and riding the
+// How the Nightjar moves: running, jumping, gliding on the cloak, and riding the
 // grapple line. Only movement: what he hits and what hits him is in index.ts.
 import * as THREE from 'three';
 import type { InputState } from '../platform/kit/types';
@@ -207,7 +207,7 @@ export class Player {
 
   /**
    * Gliding trades height for speed and back. Forward dives and gathers speed,
-   * back pulls up and spends it, and with none left the cape stalls.
+   * back pulls up and spends it, and with none left the cloak stalls.
    */
   private glide(dt: number, input: InputState, yaw: number): void {
     const v = this.velocity;

@@ -1,4 +1,4 @@
-// The plan of Gotham as numbers: which building stands where, how high, what is
+// The plan of Vesper City as numbers: which building stands where, how high, what is
 // on its roof, and the questions the game asks of it (what is under these feet,
 // is anything in the way, which ledge is the player looking at). Nothing here
 // is drawn; skyline.ts builds what is seen from the same plan.
@@ -43,9 +43,9 @@ export interface Building {
 export interface DistrictPlan { name: string; colour: number; generator: number; style: Style }
 
 export const DISTRICTS: DistrictPlan[] = [
-  { name: 'The Narrows', colour: 0xffa04d, generator: 0, style: 'brick' },
-  { name: 'Diamond District', colour: 0x7fd4ff, generator: 0, style: 'glass' },
-  { name: 'Old Gotham', colour: 0xffd98a, generator: 0, style: 'deco' },
+  { name: 'Tannery Row', colour: 0xffa04d, generator: 0, style: 'brick' },
+  { name: 'Glasshouse', colour: 0x7fd4ff, generator: 0, style: 'glass' },
+  { name: 'Old Vesper', colour: 0xffd98a, generator: 0, style: 'deco' },
 ];
 
 const GENERATOR_CELLS: Array<[number, number, number]> = [[1, 5, 44], [7, 5, 60], [4, 1, 56]];

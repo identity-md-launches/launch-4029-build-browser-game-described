@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 
-/** Small repeatable random number generator, so Gotham is the same city every night. */
+/** Small repeatable random number generator, so Vesper City is the same every night. */
 export function makeRng(seed: number): () => number {
   let s = seed >>> 0;
   return () => {
@@ -173,7 +173,7 @@ export function facadeMaps(kit: Kit, style: Style, seed: number): FacadeMaps {
       bump.fillRect(x - 5 * px, y - 5 * px, w + 10 * px, t + 10 * px);
       bump.fillStyle = '#3c3c3c';
       bump.fillRect(x, y, w, t);
-      rough.fillStyle = '#3a3a3a';
+      rough.fillStyle = '#5c5c5c';
       rough.fillRect(x, y, w, t);
       colour.fillStyle = 'rgba(120, 128, 138, 0.35)';
       if (style !== 'glass') {
@@ -347,43 +347,123 @@ export function streetMaps(kit: Kit, pitch: number, block: number): { map: THREE
   return { map: finish(colour.canvas, true, true), glow: finish(glow.canvas, true, true) };
 }
 
-/** The Joker's painted grin, wrapped once round a balloon with the face towards +z. */
+/** A carnival balloon: raspberry and cream gores, with a sleepy moon painted on the side facing +z. */
 export function balloonTexture(kit: Kit): THREE.CanvasTexture {
   const ctx = context(kit.canvas2d(512, 256));
-  const skin = ctx.createLinearGradient(0, 0, 0, 256);
-  skin.addColorStop(0, '#d9f7a4');
-  skin.addColorStop(0.55, '#7ed348');
-  skin.addColorStop(1, '#2f6f2a');
-  ctx.fillStyle = skin;
-  ctx.fillRect(0, 0, 512, 256);
+  for (let k = 0; k < 16; k += 1) {
+    ctx.fillStyle = k % 2 ? '#f6e3c8' : '#c62a5c';
+    ctx.fillRect(k * 32, 0, 32, 256);
+  }
   // A sphere's u is 0.25 at +z.
   const cx = 128;
-  ctx.fillStyle = '#1b1024';
+  ctx.fillStyle = '#ffd98a';
+  ctx.beginPath();
+  ctx.arc(cx, 124, 62, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#e8a94a';
+  ctx.beginPath();
+  ctx.arc(cx, 124, 62, -1.25, 1.25);
+  ctx.quadraticCurveTo(cx + 16, 124, cx + 20, 65);
+  ctx.fill();
+  ctx.strokeStyle = '#2a1636';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 7;
+  // Heavy lids, lashes, and a small sly mouth.
   for (const side of [-1, 1]) {
-    ctx.save();
-    ctx.translate(cx + side * 30, 100);
-    ctx.rotate(side * 0.35);
     ctx.beginPath();
-    ctx.ellipse(0, 0, 13, 22, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    ctx.arc(cx + side * 24, 108, 13, 0.15, Math.PI - 0.15);
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    for (const a of [0.7, 1.57, 2.44]) { ctx.beginPath(); ctx.moveTo(cx + side * 24 + Math.cos(a) * 14, 108 + Math.sin(a) * 14); ctx.lineTo(cx + side * 24 + Math.cos(a) * 21, 108 + Math.sin(a) * 21); ctx.stroke(); }
+    ctx.lineWidth = 7;
   }
-  ctx.fillStyle = '#c2132b';
   ctx.beginPath();
-  ctx.moveTo(cx - 70, 122);
-  ctx.quadraticCurveTo(cx, 238, cx + 70, 122);
-  ctx.quadraticCurveTo(cx, 176, cx - 70, 122);
-  ctx.fill();
-  ctx.fillStyle = '#fff6da';
-  ctx.beginPath();
-  ctx.moveTo(cx - 54, 142);
-  ctx.quadraticCurveTo(cx, 212, cx + 54, 142);
-  ctx.quadraticCurveTo(cx, 182, cx - 54, 142);
-  ctx.fill();
-  ctx.strokeStyle = '#1b1024';
-  ctx.lineWidth = 2;
-  for (let i = -4; i <= 4; i += 1) { ctx.beginPath(); ctx.moveTo(cx + i * 11, 146); ctx.lineTo(cx + i * 10, 200); ctx.stroke(); }
+  ctx.moveTo(cx - 14, 150);
+  ctx.quadraticCurveTo(cx + 6, 164, cx + 26, 144);
+  ctx.stroke();
+  const shade = ctx.createLinearGradient(0, 0, 0, 256);
+  shade.addColorStop(0, 'rgba(255, 255, 255, 0.35)');
+  shade.addColorStop(0.45, 'rgba(255, 255, 255, 0)');
+  shade.addColorStop(1, 'rgba(50, 8, 50, 0.6)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 0, 512, 256);
   return finish(ctx.canvas, false, true);
+}
+
+/** Rows of barred feathers, laid like tiles, in umber, rust and cream. Repeats sideways; the hem is at the bottom. */
+export function featherMaps(kit: Kit): { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+  const size = 512;
+  const colour = context(kit.canvas2d(size, size));
+  const bump = context(kit.canvas2d(size, size));
+  const rand = makeRng(303);
+  colour.fillStyle = '#3a2318';
+  colour.fillRect(0, 0, size, size);
+  bump.fillStyle = '#404040';
+  bump.fillRect(0, 0, size, size);
+  const rows = 9;
+  const across = 8;
+  const w = size / across;
+  const h = size / rows;
+  const tongue = (ctx: CanvasRenderingContext2D, x: number, y: number, long: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x - w * 0.54, y);
+    ctx.lineTo(x - w * 0.5, y + long * 0.62);
+    ctx.quadraticCurveTo(x - w * 0.4, y + long * 0.92, x, y + long);
+    ctx.quadraticCurveTo(x + w * 0.4, y + long * 0.92, x + w * 0.5, y + long * 0.62);
+    ctx.lineTo(x + w * 0.54, y);
+    ctx.closePath();
+  };
+  // From the hem up, so each row lies over the one below it.
+  for (let r = rows - 1; r >= -1; r -= 1) {
+    const long = h * 2.1;
+    for (let c = 0; c < across; c += 1) {
+      const tone = rand();
+      const tilt = rand();
+      for (const wrap of [-size, 0, size]) {
+        const x = (c + (r % 2 ? 0.5 : 0) + 0.25) * w + wrap;
+        const y = r * h;
+        if (x < -w || x > size + w) continue;
+        colour.save();
+        tongue(colour, x, y, long);
+        const body = colour.createLinearGradient(0, y, 0, y + long);
+        body.addColorStop(0, '#2c1a14');
+        body.addColorStop(0.55, tone < 0.4 ? '#7a3f22' : tone < 0.8 ? '#94522c' : '#6a4630');
+        body.addColorStop(1, tone < 0.4 ? '#b06a38' : '#c48448');
+        colour.fillStyle = body;
+        colour.fill();
+        colour.clip();
+        for (const [at, thick] of [[0.6, 0.05], [0.76, 0.06], [0.93, 0.05]]) {
+          colour.strokeStyle = at > 0.9 ? 'rgba(248, 226, 184, 0.95)' : 'rgba(32, 18, 14, 0.8)';
+          colour.lineWidth = thick * long;
+          colour.beginPath();
+          colour.moveTo(x - w * 0.6, y + long * (at - 0.07 + tilt * 0.03));
+          colour.quadraticCurveTo(x, y + long * (at + 0.07), x + w * 0.6, y + long * (at - 0.07 - tilt * 0.03));
+          colour.stroke();
+        }
+        colour.strokeStyle = 'rgba(240, 214, 168, 0.55)';
+        colour.lineWidth = 2;
+        colour.beginPath();
+        colour.moveTo(x, y);
+        colour.lineTo(x, y + long);
+        colour.stroke();
+        colour.restore();
+        colour.strokeStyle = 'rgba(14, 8, 8, 0.75)';
+        colour.lineWidth = 3;
+        tongue(colour, x, y, long);
+        colour.stroke();
+        tongue(bump, x, y, long);
+        const lift = bump.createLinearGradient(x - w * 0.5, 0, x + w * 0.5, 0);
+        lift.addColorStop(0, '#3a3a3a');
+        lift.addColorStop(0.47, '#c0c0c0');
+        lift.addColorStop(0.5, '#ffffff');
+        lift.addColorStop(0.53, '#c0c0c0');
+        lift.addColorStop(1, '#3a3a3a');
+        bump.fillStyle = lift;
+        bump.fill();
+      }
+    }
+  }
+  return { map: finish(colour.canvas, true, true), bump: finish(bump.canvas, true, false) };
 }
 
 export function glowTexture(kit: Kit): THREE.CanvasTexture {
@@ -397,31 +477,54 @@ export function glowTexture(kit: Kit): THREE.CanvasTexture {
   return finish(ctx.canvas, false, true);
 }
 
-/** Traces a bat, centred on 0, 0 and about two units wide. */
-export function batPath(ctx: CanvasRenderingContext2D, scale: number): void {
-  const half: Array<[number, number]> = [[0, -0.2], [0.07, -0.24], [0.1, -0.42], [0.17, -0.24], [0.3, -0.2], [0.36, -0.42], [0.72, -0.4], [1, -0.02], [0.72, 0.02], [0.56, 0.18], [0.36, 0.1], [0.16, 0.2], [0, 0.46]];
+/** Traces a nightjar in flight, centred on 0, 0: long curved wings raised to a point, a small head and a forked tail. */
+export function birdPath(ctx: CanvasRenderingContext2D, scale: number): void {
+  const p = (x: number, y: number): [number, number] => [x * scale, y * scale];
   ctx.beginPath();
-  half.forEach(([x, y], i) => { if (i === 0) ctx.moveTo(x * scale, y * scale); else ctx.lineTo(x * scale, y * scale); });
-  for (let i = half.length - 2; i >= 0; i -= 1) ctx.lineTo(-half[i][0] * scale, half[i][1] * scale);
+  ctx.moveTo(...p(0, -0.2));
+  for (const s of [1, -1]) {
+    // Out along the leading edge to the wing tip and back along the trailing edge; the left side runs in reverse.
+    if (s === 1) {
+      ctx.quadraticCurveTo(...p(0.07, -0.2), ...p(0.08, -0.09));
+      ctx.quadraticCurveTo(...p(0.4, -0.34), ...p(1, -0.62));
+      ctx.quadraticCurveTo(...p(0.66, -0.12), ...p(0.12, 0.1));
+      ctx.lineTo(...p(0.24, 0.6));
+      ctx.lineTo(...p(0, 0.36));
+    } else {
+      ctx.lineTo(...p(-0.24, 0.6));
+      ctx.lineTo(...p(-0.12, 0.1));
+      ctx.quadraticCurveTo(...p(-0.66, -0.12), ...p(-1, -0.62));
+      ctx.quadraticCurveTo(...p(-0.4, -0.34), ...p(-0.08, -0.09));
+      ctx.quadraticCurveTo(...p(-0.07, -0.2), ...p(0, -0.2));
+    }
+  }
   ctx.closePath();
 }
 
-/** The signal as it lands on the cloud: a soft disc of light with the bat cut out of it. */
+/** The Signal as it lands on the cloud: a nightjar drawn in light, inside two thin rings. */
 export function signalTexture(kit: Kit): THREE.CanvasTexture {
   const ctx = context(kit.canvas2d(512, 512));
-  const disc = ctx.createRadialGradient(256, 256, 60, 256, 256, 250);
-  disc.addColorStop(0, 'rgba(255, 246, 206, 1)');
-  disc.addColorStop(0.72, 'rgba(255, 236, 176, 0.92)');
-  disc.addColorStop(0.86, 'rgba(255, 226, 150, 0.35)');
-  disc.addColorStop(1, 'rgba(255, 220, 140, 0)');
-  ctx.fillStyle = disc;
+  const haze = ctx.createRadialGradient(256, 256, 30, 256, 256, 250);
+  haze.addColorStop(0, 'rgba(150, 240, 224, 0.42)');
+  haze.addColorStop(0.8, 'rgba(120, 220, 210, 0.16)');
+  haze.addColorStop(1, 'rgba(100, 200, 200, 0)');
+  ctx.fillStyle = haze;
   ctx.fillRect(0, 0, 512, 512);
+  ctx.strokeStyle = 'rgba(206, 255, 244, 0.95)';
+  ctx.lineWidth = 9;
+  ctx.beginPath();
+  ctx.arc(256, 256, 214, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(256, 256, 196, 0, Math.PI * 2);
+  ctx.stroke();
   ctx.save();
-  ctx.globalCompositeOperation = 'destination-out';
-  ctx.fillStyle = '#000';
-  ctx.translate(256, 250);
-  ctx.scale(1, 1.05);
-  batPath(ctx, 176);
+  ctx.translate(256, 268);
+  ctx.shadowColor = 'rgba(170, 255, 236, 0.9)';
+  ctx.shadowBlur = 22;
+  ctx.fillStyle = 'rgba(232, 255, 250, 1)';
+  birdPath(ctx, 172);
   ctx.fill();
   ctx.restore();
   return finish(ctx.canvas, false, true);

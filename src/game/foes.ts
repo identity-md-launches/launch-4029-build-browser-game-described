@@ -1,9 +1,10 @@
-// The Joker's goons. Thugs walk the roofs with a torch and a bat, and run at
-// what they find. Gunners hold their ground, take aim along a red line and fire
+// Professor Folly's goons, in papier-mache moon masks. Thugs walk the roofs with a
+// torch and a fairground mallet, and run at what they find. Gunners hold their ground, take aim along a red line and fire
 // three rounds down it. Both see only what their torch lights, until told.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Kit } from '../platform/kit/types';
+import { buildBeam, type Beam } from './beams';
 import type { Box, Building, City } from './city';
 import { glowTexture, grainMaps } from './textures';
 import type { Particles } from './particles';
@@ -40,7 +41,7 @@ export interface Prey {
   grounded: boolean;
 }
 
-interface Model { detour: number;  group: THREE.Group; body: THREE.Mesh; legL: THREE.Mesh; legR: THREE.Mesh; arm: THREE.Group; gun: THREE.Mesh; bat: THREE.Mesh; cone: THREE.Mesh; pool: THREE.Mesh; swing: number; walk: number }
+interface Model { detour: number;  group: THREE.Group; body: THREE.Mesh; legL: THREE.Mesh; legR: THREE.Mesh; arm: THREE.Group; gun: THREE.Mesh; mallet: THREE.Mesh; cone: Beam; pool: THREE.Mesh; swing: number; walk: number }
 interface Round { x: number; y: number; z: number; dx: number; dy: number; dz: number; left: number; fromX: number; fromZ: number }
 
 const MOST = 30;
@@ -55,6 +56,21 @@ function tint(geometry: THREE.BufferGeometry, hex: number): THREE.BufferGeometry
   for (let i = 0; i < count; i += 1) { colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b; }
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   return geometry.index ? geometry.toNonIndexed() : geometry;
+}
+
+/** Stripes running down a turned shape: every other wedge takes the second colour. */
+function striped(geometry: THREE.BufferGeometry, one: number, two: number, wedges: number): THREE.BufferGeometry {
+  const flat = tint(geometry, one);
+  const at = flat.getAttribute('position');
+  const colors = flat.getAttribute('color');
+  const c = new THREE.Color(two);
+  for (let i = 0; i < at.count; i += 3) {
+    const x = (at.getX(i) + at.getX(i + 1) + at.getX(i + 2)) / 3;
+    const z = (at.getZ(i) + at.getZ(i + 1) + at.getZ(i + 2)) / 3;
+    if (Math.floor(((Math.atan2(x, z) + Math.PI) / (Math.PI * 2)) * wedges) % 2 === 0) continue;
+    for (let k = 0; k < 3; k += 1) colors.setXYZ(i + k, c.r, c.g, c.b);
+  }
+  return flat;
 }
 
 export class Foes {
@@ -74,59 +90,63 @@ export class Foes {
   private b = new THREE.Vector3();
   private stretch = new THREE.Vector3();
   private forward = new THREE.Vector3(0, 0, 1);
+  private warmth = new THREE.Color();
   private aims = new Map<number, THREE.Vector3>();
 
   constructor(kit: Kit, scene: THREE.Scene, private city: City, private particles: Particles) {
     const cloth = grainMaps(kit, 'cloth', 311);
     const wear = new THREE.MeshStandardMaterial({ vertexColors: true, map: cloth.map, bumpMap: cloth.bump, bumpScale: 1, roughness: 0.82, envMapIntensity: 1.4 });
-    const steel = new THREE.MeshStandardMaterial({ color: 0x4a505a, map: cloth.map, roughness: 0.4, metalness: 0.7 });
-    const wood = new THREE.MeshStandardMaterial({ color: 0x9a6a3c, map: cloth.map, roughness: 0.7 });
-    const lens = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xffe6b0, emissiveIntensity: 4 });
-    const beamMap = kit.canvas2d(32, 128);
-    const ctx = beamMap.getContext('2d') as CanvasRenderingContext2D;
-    const fade = ctx.createLinearGradient(0, 0, 0, 128);
-    fade.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    fade.addColorStop(0.35, 'rgba(255, 255, 255, 0.35)');
-    fade.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = fade;
-    ctx.fillRect(0, 0, 32, 128);
-    const beamTexture = new THREE.CanvasTexture(beamMap);
+    const plate = grainMaps(kit, 'metal', 313);
+    const grain = grainMaps(kit, 'wood', 317);
+    const steel = new THREE.MeshStandardMaterial({ color: 0xb08a50, map: plate.map, bumpMap: plate.bump, bumpScale: 0.5, roughness: 0.38, metalness: 0.75 });
+    const wood = new THREE.MeshStandardMaterial({ color: 0xb47a44, map: grain.map, bumpMap: grain.bump, bumpScale: 0.8, roughness: 0.7 });
+    const lens = new THREE.MeshStandardMaterial({ color: 0x222222, map: cloth.map, emissive: 0xffe6b0, emissiveIntensity: 4 });
     const poolTexture = glowTexture(kit);
-    // Apex at the torch, opening towards +z.
-    const cone = new THREE.ConeGeometry(Math.tan(CONE * 0.62) * 11, 11, 20, 1, true);
-    cone.translate(0, -5.5, 0).rotateX(-Math.PI / 2);
+    // Narrow at the torch, opening towards +z.
+    const cone = new THREE.CylinderGeometry(Math.tan(CONE * 0.62) * 11, 0.04, 11, 24, 1, true).translate(0, 5.5, 0).rotateX(Math.PI / 2);
 
-    const figure = (coat: number, trousers: number, hair: number): { body: THREE.BufferGeometry; leg: THREE.BufferGeometry; arm: THREE.BufferGeometry } => {
-      const face = new THREE.SphereGeometry(0.145, 14, 10).scale(0.92, 1.12, 0.96).translate(0, 1.66, 0.015);
+    const figure = (kind: FoeKind): { body: THREE.BufferGeometry; leg: THREE.BufferGeometry; arm: THREE.BufferGeometry } => {
+      const heavy = kind === 'thug';
+      const coat = heavy ? 0xb83258 : 0xc98c2a;
+      const pale = heavy ? 0xf0dcbc : 0x2c3f66;
+      const trousers = heavy ? 0x25304c : 0x3c2b3a;
+      const mask = heavy ? 0xf6dfa4 : 0xcfe0ee;
       const parts = [
-        tint(new THREE.CylinderGeometry(0.26, 0.19, 0.6, 12).scale(1.1, 1, 0.72).translate(0, 1.2, 0), coat),
-        tint(new THREE.CylinderGeometry(0.2, 0.29, 0.36, 12).scale(1.05, 1, 0.8).translate(0, 0.82, 0), coat),
-        tint(new THREE.SphereGeometry(0.28, 12, 8).scale(1.1, 0.42, 0.72).translate(0, 1.48, 0), coat),
-        tint(new THREE.CylinderGeometry(0.07, 0.08, 0.14, 8).translate(0, 1.54, 0), 0xe9e3d6),
-        tint(face, 0xf2ede2),
-        tint(new THREE.TorusGeometry(0.075, 0.018, 5, 12, Math.PI).rotateZ(Math.PI).scale(1, 0.75, 1).translate(0, 1.62, 0.14), 0xc4152c),
-        tint(new THREE.SphereGeometry(0.028, 8, 6).translate(0, 1.665, 0.16), 0xd8203a),
-        tint(new THREE.SphereGeometry(0.024, 6, 5).translate(-0.052, 1.71, 0.128), 0x14101c),
-        tint(new THREE.SphereGeometry(0.024, 6, 5).translate(0.052, 1.71, 0.128), 0x14101c),
-        tint(new THREE.SphereGeometry(0.1, 8, 6).translate(-0.12, 1.75, -0.03), hair),
-        tint(new THREE.SphereGeometry(0.1, 8, 6).translate(0.12, 1.75, -0.03), hair),
-        tint(new THREE.SphereGeometry(0.12, 8, 6).translate(0, 1.8, -0.05), hair),
-        tint(new THREE.BoxGeometry(0.05, 0.34, 0.02).translate(0, 1.28, 0.175), 0xe0c23c),
-        tint(new THREE.CapsuleGeometry(0.068, 0.4, 4, 8).rotateZ(-0.16).translate(-0.33, 1.2, 0), coat),
+        striped(new THREE.CylinderGeometry(heavy ? 0.29 : 0.25, 0.2, 0.6, 16).scale(1.12, 1, 0.74).translate(0, 1.2, 0), coat, pale, 16),
+        striped(new THREE.CylinderGeometry(0.21, 0.31, 0.36, 16).scale(1.05, 1, 0.82).translate(0, 0.82, 0), coat, pale, 16),
+        tint(new THREE.SphereGeometry(heavy ? 0.31 : 0.27, 14, 8).scale(1.1, 0.42, 0.74).translate(0, 1.48, 0), coat),
+        // A ruff, the mask with its heavy lids and one cheek, and the hat.
+        tint(new THREE.TorusGeometry(0.13, 0.05, 6, 18).rotateX(Math.PI / 2).translate(0, 1.55, 0), 0xf2e6d0),
+        tint(new THREE.SphereGeometry(0.13, 12, 8).translate(0, 1.69, -0.03), 0x2a2028),
+        tint(new THREE.SphereGeometry(0.165, 18, 12).scale(1, 1.14, 0.6).translate(0, 1.7, 0.06), mask),
+        tint(new THREE.ConeGeometry(0.03, 0.12, 6).rotateX(Math.PI / 2).translate(0, 1.69, 0.19), mask),
+        ...[-1, 1].map((x) => tint(new THREE.SphereGeometry(0.035, 10, 6).scale(1.3, 0.5, 0.5).rotateZ(x * -0.25).translate(x * 0.066, 1.74, 0.146), 0x171020)),
+        ...[-1, 1].map((x) => tint(new THREE.CylinderGeometry(0.03, 0.03, 0.02, 12).rotateX(Math.PI / 2).translate(x * 0.095, 1.655, 0.128), 0xd8506e)),
+        tint(new THREE.BoxGeometry(0.075, 0.014, 0.02).rotateZ(0.16).translate(0.01, 1.612, 0.142), 0x171020),
+        tint(new THREE.CapsuleGeometry(0.072, 0.4, 4, 8).rotateZ(-0.16).translate(-0.34, 1.2, 0), coat),
+        tint(new THREE.SphereGeometry(0.066, 8, 6).translate(-0.38, 0.96, 0.05), 0xf2e6d0),
+        ...[1.1, 1.24, 1.38].map((y) => tint(new THREE.SphereGeometry(0.026, 8, 6).translate(0, y, 0.2), 0xe8b84a)),
       ];
+      if (heavy) parts.push(striped(new THREE.ConeGeometry(0.12, 0.42, 14).rotateX(-0.16).translate(0, 2.02, -0.05), 0x25304c, 0xe8b84a, 6), tint(new THREE.SphereGeometry(0.045, 8, 6).translate(0, 2.23, -0.085), 0xf2e6d0));
+      else parts.push(tint(new THREE.CylinderGeometry(0.23, 0.23, 0.025, 20).translate(0, 1.84, -0.01), 0xe6d3a4), tint(new THREE.CylinderGeometry(0.14, 0.14, 0.12, 18).translate(0, 1.9, -0.01), 0xe6d3a4), tint(new THREE.CylinderGeometry(0.144, 0.144, 0.045, 18).translate(0, 1.87, -0.01), 0xb83258));
       const leg = mergeGeometries([
-        tint(new THREE.CapsuleGeometry(0.088, 0.56, 4, 8).translate(0, -0.36, 0), trousers),
-        tint(new THREE.BoxGeometry(0.13, 0.1, 0.28).translate(0, -0.76, 0.05), 0x16161c),
+        tint(new THREE.CapsuleGeometry(0.1, 0.52, 4, 10).translate(0, -0.34, 0), trousers),
+        tint(new THREE.SphereGeometry(0.1, 10, 7).scale(0.85, 0.62, 1.7).translate(0, -0.75, 0.06), heavy ? 0xe8b84a : 0x1c1a22),
       ]);
       const arm = mergeGeometries([
-        tint(new THREE.CapsuleGeometry(0.068, 0.42, 4, 8).rotateX(-Math.PI / 2).translate(0, 0, 0.26), coat),
-        tint(new THREE.SphereGeometry(0.066, 8, 6).translate(0, 0, 0.54), 0xe9e3d6),
+        striped(new THREE.CapsuleGeometry(0.072, 0.42, 4, 8).rotateX(-Math.PI / 2).translate(0, 0, 0.26), coat, coat, 2),
+        tint(new THREE.CylinderGeometry(0.085, 0.075, 0.08, 10).rotateX(Math.PI / 2).translate(0, 0, 0.46), 0xf2e6d0),
+        tint(new THREE.SphereGeometry(0.068, 8, 6).translate(0, 0, 0.54), 0xf2e6d0),
       ]);
       return { body: mergeGeometries(parts), leg, arm };
     };
-    const looks: Record<FoeKind, ReturnType<typeof figure>> = { thug: figure(0x6d3aa0, 0x2d3a2c, 0x3fbf4a), gunner: figure(0x2f8a4a, 0x38274a, 0xe2542c) };
-    const club = new THREE.CylinderGeometry(0.052, 0.028, 0.85, 8).rotateX(-0.5).translate(0, 0.36, 0.72);
-    const rifle = mergeGeometries([new THREE.BoxGeometry(0.07, 0.11, 0.62).translate(0, 0, 0.72), new THREE.CylinderGeometry(0.1, 0.1, 0.06, 12).rotateZ(Math.PI / 2).translate(0, -0.1, 0.74), new THREE.CylinderGeometry(0.025, 0.025, 0.34, 8).rotateX(Math.PI / 2).translate(0, 0.02, 1.18)]);
+    const looks: Record<FoeKind, ReturnType<typeof figure>> = { thug: figure('thug'), gunner: figure('gunner') };
+    const club = mergeGeometries([
+      new THREE.CylinderGeometry(0.026, 0.026, 0.95, 8),
+      new THREE.CylinderGeometry(0.13, 0.13, 0.34, 14).rotateX(Math.PI / 2).translate(0, 0.5, 0),
+      ...[-0.13, 0.13].map((z) => new THREE.CylinderGeometry(0.142, 0.142, 0.05, 14).rotateX(Math.PI / 2).translate(0, 0.5, z)),
+    ]).rotateX(-0.5).translate(0, 0.36, 0.72);
+    const rifle = mergeGeometries([new THREE.BoxGeometry(0.07, 0.11, 0.62).translate(0, 0, 0.72), new THREE.CylinderGeometry(0.1, 0.1, 0.06, 12).rotateZ(Math.PI / 2).translate(0, -0.1, 0.74), new THREE.CylinderGeometry(0.03, 0.03, 0.34, 8).rotateX(Math.PI / 2).translate(0, 0.02, 1.18), new THREE.CylinderGeometry(0.085, 0.032, 0.14, 12, 1, true).rotateX(Math.PI / 2).translate(0, 0.02, 1.38)]);
     const torch = new THREE.CylinderGeometry(0.05, 0.035, 0.2, 10).rotateX(Math.PI / 2);
 
     for (let n = 0; n < MOST; n += 1) {
@@ -150,22 +170,23 @@ export class Foes {
       body.add(arm);
       part(look.arm, wear, arm, 0, 0, 0);
       const gun = part(rifle, steel, arm, 0, 0, 0);
-      const bat = part(club, wood, arm, 0, 0, 0);
+      const mallet = part(club, wood, arm, 0, 0, 0);
       gun.visible = kind === 'gunner';
-      bat.visible = kind === 'thug';
+      mallet.visible = kind === 'thug';
       part(torch, steel, body, -0.36, 1.02, 0.18);
       const glass = part(new THREE.CircleGeometry(0.045, 10), lens, body, -0.36, 1.02, 0.285);
       glass.castShadow = false;
-      const beam = new THREE.Mesh(cone, new THREE.MeshBasicMaterial({ map: beamTexture, color: 0xffdf9e, transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+      const ray = buildBeam(cone, 0);
+      const beam = ray.mesh;
       beam.position.set(-0.36, 1.02, 0.3);
       beam.rotation.x = 0.09;
       body.add(beam);
-      const pool = new THREE.Mesh(new THREE.PlaneGeometry(6, 9).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: poolTexture, color: 0xffd890, transparent: true, opacity: 0.34, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+      const pool = new THREE.Mesh(new THREE.PlaneGeometry(7.4, 11).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: poolTexture, color: 0xffd890, transparent: true, opacity: 0.34, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
       pool.position.set(-0.3, 0.07, 7.4);
       group.add(pool);
       group.visible = false;
       scene.add(group);
-      this.models.push({ detour: 0, group, body, legL, legR, arm, gun, bat, cone: beam, pool, swing: 0, walk: 0 });
+      this.models.push({ detour: 0, group, body, legL, legR, arm, gun, mallet, cone: ray, pool, swing: 0, walk: 0 });
       this.list.push({ id: n, kind, used: false, at: new THREE.Vector3(), facing: 0, state: 'patrol', timer: 0, hp: 1, alert: 0, region: city.start.tiers[0], home: 0 });
     }
     this.tracers = new THREE.InstancedMesh(new THREE.BoxGeometry(0.06, 0.06, 1.6), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 3.4, 1.4) }), ROUNDS);
@@ -253,7 +274,7 @@ export class Foes {
     let region = b.tiers[b.tiers.length - 1];
     for (const t of b.tiers) if (Math.abs(prey.at.y - t.y1) < 1.6) region = t;
     const main = region === b.tiers[b.tiers.length - 1];
-    // Up on a stairwell or a tank he is out of a bat's reach: they send guns instead.
+    // Up on a stairwell or a tank he is out of a mallet's reach: they send guns instead.
     const swap = prey.at.y - region.y1 > 1.6 ? thugs : 0;
     let came = 0;
     for (let n = 0; n < thugs + gunners; n += 1) {
@@ -481,12 +502,11 @@ export class Foes {
         m.arm.rotation.x += (-up - m.arm.rotation.x) * Math.min(1, dt * 12);
       }
       const shining = !down && !laughing;
-      m.cone.visible = shining;
       m.pool.visible = shining && f.state !== 'stunned';
       const heat = f.state === 'patrol' ? f.alert : 1;
-      for (const thing of [m.cone, m.pool]) {
-        if (thing.material instanceof THREE.MeshBasicMaterial) thing.material.color.setRGB(1, 0.85 - heat * 0.5, 0.56 - heat * 0.42);
-      }
+      this.warmth.setRGB(1, 0.85 - heat * 0.5, 0.56 - heat * 0.42);
+      m.cone.set(this.warmth, shining ? 0.62 : 0);
+      if (m.pool.material instanceof THREE.MeshBasicMaterial) m.pool.material.color.copy(this.warmth);
       // A red line from the barrel while he takes aim.
       if (f.state === 'aim' && aiming < MOST) {
         const aim = this.aims.get(f.id);

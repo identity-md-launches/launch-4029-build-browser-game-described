@@ -87,8 +87,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
 
   if (state.gas > 0.01) {
     const mist = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.2, w / 2, h / 2, Math.hypot(w, h) * 0.55);
-    mist.addColorStop(0, 'rgba(110, 220, 60, 0)');
-    mist.addColorStop(1, `rgba(96, 210, 50, ${(state.gas * 0.5).toFixed(3)})`);
+    mist.addColorStop(0, 'rgba(230, 110, 190, 0)');
+    mist.addColorStop(1, `rgba(214, 84, 168, ${(state.gas * 0.5).toFixed(3)})`);
     ctx.fillStyle = mist;
     ctx.fillRect(0, 0, w, h);
   }

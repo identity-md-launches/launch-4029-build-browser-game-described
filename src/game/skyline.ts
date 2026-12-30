@@ -1,4 +1,4 @@
-// What is seen of Gotham: walls, roofs, rooftop clutter, streets with traffic,
+// What is seen of Vesper City: walls, roofs, rooftop clutter, streets with traffic,
 // the far skyline, the sky and the moon. It is built from the plan in city.ts.
 // It also owns the lights of the three districts, which come back on block by
 // block from the generator outwards.
@@ -14,6 +14,9 @@ export interface Skyline {
   readonly lit: number[];
   /** 0 to 1: how near the grid is to failing. The city browns out and stutters with it. */
   strain: number;
+  /** 0 to 1: lightning at this moment, and the compass angle it stands at. */
+  flash: number;
+  bolt: number;
   /** Starts the lights of a district coming back, spreading from a point. */
   light(district: number): void;
   reset(): void;
@@ -233,6 +236,8 @@ varying vec3 vDir;
 uniform float uTime;
 uniform float uGlow;
 uniform vec3 uMoon;
+uniform float uFlash;
+uniform float uBolt;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float noise(vec2 p) {
   vec2 i = floor(p); vec2 f = fract(p);
@@ -258,6 +263,17 @@ void main() {
   col += vec3(0.16, 0.21, 0.30) * pow(m, 48.0) + vec3(0.05, 0.07, 0.10) * pow(m, 7.0);
   vec3 cloud = mix(vec3(0.030, 0.042, 0.066), vec3(0.115, 0.080, 0.062), uGlow * 0.8) + vec3(0.16, 0.20, 0.28) * pow(m, 9.0);
   col = mix(col, cloud, c * 0.82 * smoothstep(0.0, 0.14, d.y));
+  if (uFlash > 0.01) {
+    // The cloud lit from inside, and the bolt itself: a line that wanders as it falls, with one branch.
+    float side = dot(normalize(d.xz + vec2(1e-4)), vec2(sin(uBolt), -cos(uBolt)));
+    col += vec3(0.30, 0.36, 0.52) * uFlash * (0.25 + c) * smoothstep(-0.2, 1.0, side) * smoothstep(0.0, 0.25, d.y);
+    float angle = atan(d.x * cos(uBolt) + d.z * sin(uBolt), max(0.001, d.x * sin(uBolt) - d.z * cos(uBolt)));
+    float seed = uBolt * 37.0;
+    float wander = (noise(vec2(d.y * 11.0, seed)) - 0.5) * 0.16 + (noise(vec2(d.y * 46.0, seed + 9.0)) - 0.5) * 0.045;
+    float fork = wander + (0.42 - d.y) * 0.5 * step(d.y, 0.42);
+    float bolt = 0.0016 / (abs(angle - wander) + 0.0012) + 0.0007 / (abs(angle - fork) + 0.0012) * step(d.y, 0.42);
+    col += vec3(1.3, 1.5, 2.2) * min(bolt, 1.6) * uFlash * step(0.0, side) * smoothstep(0.02, 0.1, d.y) * smoothstep(0.75, 0.55, d.y);
+  }
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -292,7 +308,7 @@ export function buildSkyline(kit: Kit, scene: THREE.Scene, city: City): Skyline 
   const facade = (style: Style, district: number, delay: number, seed: number): THREE.MeshStandardMaterial => {
     const set = maps[style];
     const material = new THREE.MeshStandardMaterial({
-      map: set.map, bumpMap: set.bump, bumpScale: 3, roughnessMap: set.rough, roughness: 1, metalness: style === 'glass' ? 0.25 : 0.02,
+      map: set.map, bumpMap: set.bump, bumpScale: style === 'glass' ? 1.2 : 2.6, roughnessMap: set.rough, roughness: 1, metalness: style === 'glass' ? 0.25 : 0.02,
       emissive: 0xffffff, emissiveMap: set.glow, emissiveIntensity: 0,
     });
     material.color.setHSL(0.6, 0.06, 0.86 + (seed % 7) * 0.02);
@@ -314,7 +330,7 @@ export function buildSkyline(kit: Kit, scene: THREE.Scene, city: City): Skyline 
   // ---- the city ------------------------------------------------------------
   const clutter = new Clutter(trims);
   const roofs: THREE.BufferGeometry[] = [];
-  const SIGNS = ['ACE CHEMICAL', 'MONARCH', 'GOTHAM GAZETTE', 'HOTEL', 'WAYNE', 'IRIS BAR', 'ROBBINSVILLE', 'FINGER SAUCE'];
+  const SIGNS = ['CANDLE AND SON', 'HOTEL ORLA', 'VESPER POST', 'TIDEWATER', 'PARLOUR', 'IRIS BAR', 'LANTERN CLUB', 'OX AND ANCHOR'];
   const neon = [0xff5a3c, 0x54d8ff, 0xffc14a, 0xc77dff];
   let signs = 0;
   const wave = (b: Building): number => {
@@ -426,9 +442,9 @@ export function buildSkyline(kit: Kit, scene: THREE.Scene, city: City): Skyline 
     const forward = rand() < 0.5;
     cars.push({ along: rand() < 0.5, lane: (Math.floor(rand() * 10) - 4.5) * PITCH + (forward ? 2.6 : -2.6), at: rand() * HALF * 2 - HALF, speed: (forward ? 1 : -1) * (7 + rand() * 7) });
   }
-  const carBody = new THREE.InstancedMesh(mergeGeometries([block(0, 0.4, 0, 1.9, 0.8, 4.4), block(0, 1.2, -0.2, 1.6, 0.65, 2.2)]), new THREE.MeshStandardMaterial({ color: 0x2c313a, map: metal.map, roughness: 0.35, metalness: 0.6 }), carCount);
-  const headMaterial = new THREE.MeshStandardMaterial({ color: 0x111111, emissive: 0xfff0cc, emissiveIntensity: 5 });
-  const tailMaterial = new THREE.MeshStandardMaterial({ color: 0x110000, emissive: 0xff2211, emissiveIntensity: 3 });
+  const carBody = new THREE.InstancedMesh(mergeGeometries([block(0, 0.4, 0, 1.9, 0.8, 4.4), block(0, 1.2, -0.2, 1.6, 0.65, 2.2)]), new THREE.MeshStandardMaterial({ color: 0x3a4250, map: metal.map, bumpMap: metal.bump, bumpScale: 0.3, roughness: 0.35, metalness: 0.6 }), carCount);
+  const headMaterial = new THREE.MeshStandardMaterial({ color: 0x111111, map: metal.map, emissive: 0xfff0cc, emissiveIntensity: 5 });
+  const tailMaterial = new THREE.MeshStandardMaterial({ color: 0x110000, map: metal.map, emissive: 0xff2211, emissiveIntensity: 3 });
   const heads = new THREE.InstancedMesh(mergeGeometries([block(-0.65, 0.6, 2.25, 0.45, 0.3, 0.1), block(0.65, 0.6, 2.25, 0.45, 0.3, 0.1)]), headMaterial, carCount);
   const tails = new THREE.InstancedMesh(mergeGeometries([block(-0.65, 0.7, -2.25, 0.45, 0.22, 0.1), block(0.65, 0.7, -2.25, 0.45, 0.22, 0.1)]), tailMaterial, carCount);
   const beamMaterial = new THREE.MeshBasicMaterial({ map: glowTexture(kit), color: 0xffe2ac, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false });
@@ -436,7 +452,7 @@ export function buildSkyline(kit: Kit, scene: THREE.Scene, city: City): Skyline 
   for (const m of [carBody, heads, tails, beams]) { m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(m); }
 
   // ---- warning lamps on the masts, which run on batteries ---------------------
-  const beacon = new THREE.MeshStandardMaterial({ color: 0x220000, emissive: 0xff2a18, emissiveIntensity: 3 });
+  const beacon = new THREE.MeshStandardMaterial({ color: 0x220000, map: metal.map, emissive: 0xff2a18, emissiveIntensity: 3 });
   const masts: Array<{ x: number; y: number; z: number }> = [];
   for (const b of city.buildings) for (const p of b.props) if (p.kind === 'mast') masts.push({ x: p.x, y: p.y + 9 * p.size, z: p.z });
   const beaconMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.22, 8, 6), beacon, Math.max(1, masts.length));
@@ -445,7 +461,7 @@ export function buildSkyline(kit: Kit, scene: THREE.Scene, city: City): Skyline 
   scene.add(beaconMesh);
 
   // ---- sky -------------------------------------------------------------------
-  const sky = { uTime: { value: 0 }, uGlow: { value: 0 }, uMoon: { value: moonAt } };
+  const sky = { uTime: { value: 0 }, uGlow: { value: 0 }, uMoon: { value: moonAt }, uFlash: { value: 0 }, uBolt: { value: 0 } };
   const dome = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 20), new THREE.ShaderMaterial({ uniforms: sky, vertexShader: SKY_VERTEX, fragmentShader: SKY_FRAGMENT, side: THREE.BackSide, depthWrite: false }));
   dome.frustumCulled = false;
   dome.renderOrder = 10; // after the city, so it is only worked out where it shows
@@ -469,17 +485,22 @@ export function buildSkyline(kit: Kit, scene: THREE.Scene, city: City): Skyline 
       const dip = kit.reducedMotion ? 0.5 : Math.sin(time * 7 + lamp.seed * 1.7) + Math.sin(time * 2.3 + lamp.seed) > 0.9 ? 1 : 0.35;
       level *= 1 - skyline.strain * 0.85 * dip;
     }
-    lamp.material.emissiveIntensity = level * lamp.full;
+    // In the dark a few candles still show, faintly.
+    lamp.material.emissiveIntensity = Math.max(lamp.seed < 400 && lamp.full < 1.5 ? 0.024 : 0, level * lamp.full);
   };
 
   const skyline: Skyline = {
     moon,
     lit,
     strain: 0,
+    flash: 0,
+    bolt: 0,
     light(district) { since[district] = 0; },
     reset() { since.fill(-1); lit.fill(0); skyline.strain = 0; },
     update(dt, time, focus) {
       sky.uTime.value = time;
+      sky.uFlash.value = skyline.flash;
+      sky.uBolt.value = skyline.bolt;
       dome.position.copy(focus);
       moon.target.position.copy(focus);
       moon.position.copy(focus).addScaledVector(moonAt, 120);
@@ -491,7 +512,8 @@ export function buildSkyline(kit: Kit, scene: THREE.Scene, city: City): Skyline 
       }
       sky.uGlow.value = total;
       if (scene.fog instanceof THREE.FogExp2) scene.fog.color.copy(dark).lerp(alight, total);
-      fill.intensity = 1.25 + total * 0.35;
+      fill.intensity = 1.55 + total * 0.35 + skyline.flash * 2.2;
+      moon.intensity = 3 + skyline.flash * 3;
       for (const lamp of lamps) setLamp(lamp, time);
       beacon.emissiveIntensity = kit.reducedMotion ? 2 : 0.6 + 3 * Math.max(0, Math.sin(time * 2.2));
       cars.forEach((car, n) => {

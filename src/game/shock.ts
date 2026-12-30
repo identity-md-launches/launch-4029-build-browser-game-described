@@ -10,6 +10,11 @@ export class Shock {
   private ringMaterial: THREE.MeshBasicMaterial;
   private domeMaterial: THREE.MeshBasicMaterial;
   private lamp = new THREE.PointLight(0x6fb4ff, 0, 34, 1.6);
+  private halo: THREE.Mesh;
+  private haloMaterial: THREE.MeshBasicMaterial;
+  private haloAge = 9;
+  private haloSpan = 1;
+  private haloSize = 1;
   private age = 9;
   private flare = 0;
 
@@ -18,10 +23,28 @@ export class Shock {
     this.domeMaterial = new THREE.MeshBasicMaterial({ color: 0x3f8cff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.BackSide, fog: false });
     this.ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.03, 8, 72).rotateX(Math.PI / 2), this.ringMaterial);
     this.dome = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 16), this.domeMaterial);
-    scene.add(this.ring, this.dome, this.lamp);
+    this.haloMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+    this.halo = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 72).rotateX(-Math.PI / 2), this.haloMaterial);
+    this.halo.visible = false;
+    scene.add(this.ring, this.dome, this.halo, this.lamp);
   }
 
-  clear(): void { this.age = 9; this.flare = 0; }
+  clear(): void { this.age = 9; this.flare = 0; this.haloAge = 9; }
+
+  /** A wave of a district's light, running out across the roofs from its generator. */
+  wave(x: number, y: number, z: number, colour: number): void {
+    this.halo.position.set(x, y, z);
+    this.haloMaterial.color.setHex(colour);
+    this.haloAge = 0; this.haloSpan = 2.4; this.haloSize = 130;
+  }
+
+  /** The air he kicks off when he is thrown upward. */
+  puff(x: number, y: number, z: number): void {
+    if (this.haloAge < this.haloSpan && this.haloSize > 10) return;
+    this.halo.position.set(x, y, z);
+    this.haloMaterial.color.setHex(0x9fc4ff);
+    this.haloAge = 0; this.haloSpan = 0.45; this.haloSize = 3.6;
+  }
 
   fire(x: number, y: number, z: number): void {
     this.age = 0;
@@ -53,6 +76,11 @@ export class Shock {
     this.dome.scale.setScalar(size);
     this.ringMaterial.opacity = 1 - t;
     this.domeMaterial.opacity = (1 - t) * 0.22;
+    this.haloAge += dt;
+    const h = Math.min(1, this.haloAge / this.haloSpan);
+    this.halo.visible = h < 1;
+    this.halo.scale.setScalar(0.3 + (1 - Math.pow(1 - h, 2)) * this.haloSize);
+    this.haloMaterial.opacity = (1 - h) * (1 - h) * 0.8;
     if (this.flare > 0.02) this.lamp.intensity = this.flare * this.flare * (reduced ? 30 : 120);
     else {
       this.lamp.color.setHex(0x3f8cff);

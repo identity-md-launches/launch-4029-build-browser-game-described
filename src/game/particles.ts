@@ -1,5 +1,5 @@
-// One pool of glowing points for everything small that moves: embers, sparks,
-// wisp trails, pulse bursts and drifting motes. One draw call.
+// One pool of glowing points for everything small that moves: sparks, spray, smoke,
+// gas, feathers and drifting ash. One draw call.
 import * as THREE from 'three';
 
 const VERTEX = `
@@ -47,7 +47,7 @@ export class Particles {
   private colors: Float32Array;
   private sizes: Float32Array;
   private geometry = new THREE.BufferGeometry();
-  private material: THREE.ShaderMaterial;
+  private look = { uScale: { value: 600 } };
   private static STRIDE = 14;
 
   constructor(capacity: number) {
@@ -59,15 +59,15 @@ export class Particles {
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage));
     this.geometry.setAttribute('aColor', new THREE.BufferAttribute(this.colors, 4).setUsage(THREE.DynamicDrawUsage));
     this.geometry.setAttribute('aSize', new THREE.BufferAttribute(this.sizes, 1).setUsage(THREE.DynamicDrawUsage));
-    this.material = new THREE.ShaderMaterial({
+    const material = new THREE.ShaderMaterial({
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
-      uniforms: { uScale: { value: 600 } },
+      uniforms: this.look,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       transparent: true,
     });
-    this.points = new THREE.Points(this.geometry, this.material);
+    this.points = new THREE.Points(this.geometry, material);
     this.points.frustumCulled = false;
     this.points.renderOrder = 5;
     this.geometry.setDrawRange(0, 0);
@@ -143,6 +143,6 @@ export class Particles {
     (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
-    this.material.uniforms.uScale.value = viewHeight / (2 * Math.tan((fovDegrees * Math.PI) / 360));
+    this.look.uScale.value = viewHeight / (2 * Math.tan((fovDegrees * Math.PI) / 360));
   }
 }

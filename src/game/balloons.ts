@@ -1,12 +1,12 @@
-// The Joker's laughing-gas balloons. Most are tied to ropes strung between roofs
+// Professor Folly's laughing-gas balloons. Most are tied to ropes strung between roofs
 // or moored high over them. As the districts light up he cuts some loose, and
-// those drift after the Batman. A popped balloon leaves a cloud, which works on
+// those drift after the Nightjar. A popped balloon leaves a cloud, which works on
 // goons as well as on him.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import { PITCH, type City } from './city';
 import type { Particles } from './particles';
-import { balloonTexture, makeRng } from './textures';
+import { balloonTexture, grainMaps, makeRng } from './textures';
 
 export interface Balloon {
   home: THREE.Vector3;
@@ -80,10 +80,20 @@ export class Balloons {
         ropes.push(x, b.roof, z, x, y - 3.2, z);
       }
     }
-    const rope = new THREE.BufferGeometry();
-    rope.setAttribute('position', new THREE.Float32BufferAttribute(ropes, 3));
-    const ropeMaterial = new THREE.LineBasicMaterial({ color: 0x9a8f78 });
-    scene.add(new THREE.LineSegments(rope, ropeMaterial));
+    const twine = grainMaps(kit, 'cloth', 331);
+    const cord = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true).translate(0, 0.5, 0);
+    const rope = new THREE.InstancedMesh(cord, new THREE.MeshStandardMaterial({ color: 0xb8a888, map: twine.map, bumpMap: twine.bump, bumpScale: 1, roughness: 0.9 }), ropes.length / 6);
+    const low = new THREE.Vector3();
+    const high = new THREE.Vector3();
+    for (let n = 0; n < ropes.length / 6; n += 1) {
+      low.fromArray(ropes, n * 6);
+      high.fromArray(ropes, n * 6 + 3).sub(low);
+      const long = high.length();
+      rope.setMatrixAt(n, this.matrix.compose(low, this.spin.setFromUnitVectors(new THREE.Vector3(0, 1, 0), high.multiplyScalar(1 / long)), this.size.set(0.035, long, 0.035)));
+    }
+    rope.computeBoundingSphere();
+    scene.add(rope);
+    const ropeMaterial = new THREE.LineBasicMaterial({ color: 0xa89a80 });
     const strings = new THREE.BufferGeometry();
     this.tethers = new THREE.BufferAttribute(new Float32Array(this.list.length * 6), 3).setUsage(THREE.DynamicDrawUsage);
     strings.setAttribute('position', this.tethers);
@@ -92,10 +102,10 @@ export class Balloons {
     scene.add(stringMesh);
 
     const skin = balloonTexture(kit);
-    const material = new THREE.MeshPhysicalMaterial({ map: skin, emissive: 0xffffff, emissiveMap: skin, emissiveIntensity: 0.42, roughness: 0.22, clearcoat: 0.8, envMapIntensity: 2 });
+    const material = new THREE.MeshPhysicalMaterial({ map: skin, emissive: 0xffffff, emissiveMap: skin, emissiveIntensity: 0.3, roughness: 0.2, clearcoat: 0.8, envMapIntensity: 2 });
     this.mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 16, 11).scale(1, 1.14, 1), material, this.list.length);
-    this.knots = new THREE.InstancedMesh(new THREE.ConeGeometry(0.16, 0.26, 6).translate(0, -1.24, 0), new THREE.MeshStandardMaterial({ color: 0x5c2a86, roughness: 0.5 }), this.list.length);
-    const tones = [0xffffff, 0xffffff, 0xd9a4ff, 0xfff07a];
+    this.knots = new THREE.InstancedMesh(new THREE.ConeGeometry(0.16, 0.26, 6).translate(0, -1.24, 0), new THREE.MeshStandardMaterial({ color: 0xd8506e, map: skin, roughness: 0.5 }), this.list.length);
+    const tones = [0xffffff, 0xffffff, 0xffd9a0, 0xc8d8ff];
     this.list.forEach((_, n) => this.mesh.setColorAt(n, new THREE.Color(tones[Math.floor(rand() * tones.length)])));
     for (const m of [this.mesh, this.knots]) {
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -121,8 +131,8 @@ export class Balloons {
   pop(b: Balloon): void {
     b.alive = false;
     this.clouds.push({ x: b.at.x, y: b.at.y, z: b.at.z, age: 0, hot: true });
-    this.particles.burst(b.at.x, b.at.y, b.at.z, 26, 7, 0.7, 0.55, 0.5, 1.4, 0.25);
-    this.particles.burst(b.at.x, b.at.y, b.at.z, 10, 9, 0.5, 0.2, 1.1, 0.3, 1.5, -8);
+    this.particles.burst(b.at.x, b.at.y, b.at.z, 26, 7, 0.8, 0.55, 1.5, 0.45, 1.1);
+    this.particles.burst(b.at.x, b.at.y, b.at.z, 10, 9, 0.6, 0.2, 2, 1.5, 0.8, -8);
   }
 
   /** The balloon a throw would go for. */
@@ -180,7 +190,7 @@ export class Balloons {
       }
       const o = n * 2;
       if (b.alive) {
-        // Every grin turns to follow him.
+        // Every painted moon turns to follow him.
         this.lean.set(Math.sin(time * 0.8 + b.phase) * 0.12, Math.atan2(player.x - b.at.x, player.z - b.at.z), Math.sin(time * 0.7 + b.phase) * 0.14);
         this.spin.setFromEuler(this.lean);
         this.size.setScalar(b.size);
@@ -206,7 +216,7 @@ export class Balloons {
       if (Math.random() < dt * 34) {
         const a = Math.random() * Math.PI * 2;
         const r = Math.random() * CLOUD_RADIUS * 0.8;
-        this.particles.emit({ x: c.x + Math.cos(a) * r, y: c.y + (Math.random() - 0.6) * 2.4, z: c.z + Math.sin(a) * r, vx: 0, vy: -0.4, vz: 0, life: 1.4, size: 2.4, r: 0.07, g: 0.24, b: 0.05, drag: 0.5 });
+        this.particles.emit({ x: c.x + Math.cos(a) * r, y: c.y + (Math.random() - 0.6) * 2.4, z: c.z + Math.sin(a) * r, vx: 0, vy: -0.4, vz: 0, life: 1.4, size: 2.4, r: 0.26, g: 0.07, b: 0.2, drag: 0.5 });
       }
     }
     return touched;

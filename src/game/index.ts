@@ -1,5 +1,5 @@
-// Gotham Blackout. The city has gone dark. Cross the roofs, restart the three
-// district generators, and get to the Bat-Signal once it burns again. The street
+// Nightjar Blackout. Vesper City has gone dark. Cross the roofs, restart the three
+// district generators, and get to the Signal once it burns again. The street
 // is the end of the run, and so is an empty health bar.
 //
 // A generator takes two power cells, which stand on roofs across the city and
@@ -8,9 +8,9 @@
 // searchlight after the second, and the airship itself after the third.
 //
 // This file is the rules of the run and the camera. The plan of the city is in
-// city.ts and what is seen of it in skyline.ts; the Batman is hero.ts (his look)
+// city.ts and what is seen of it in skyline.ts, under weather.ts; the Nightjar is hero.ts (his look)
 // and player.ts (his movement); foes.ts, balloons.ts and gear.ts hold the goons,
-// the laughing gas, and the generators, batarangs and signal; cells.ts, drones.ts,
+// the laughing gas, and the generators, quills and Signal; cells.ts, drones.ts,
 // airship.ts and shock.ts the rest; and rules.ts the numbers and the difficulty.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -25,19 +25,21 @@ import { Cells } from './cells';
 import { City, DISTRICTS, STREET } from './city';
 import { Drones, type DroneEvents, type Quarry } from './drones';
 import { Foes, type Foe, type FoeEvents } from './foes';
-import { Batarangs, buildGenerators, buildSignal, Line, THROW_RANGE, type BatarangEvents } from './gear';
+import { buildGenerators, buildSignal, Line, Quills, THROW_RANGE, type QuillEvents } from './gear';
 import { buildHero } from './hero';
 import { clearOverlay, drawOverlay, NOTE_SECONDS, type Marker, type Note } from './overlay';
 import { Particles } from './particles';
 import { GLIDE, GRAPPLE_RANGE, Player, RUN, type PlayerEvents } from './player';
 import { CELL_HEALS, CELLS_NEEDED, COUNTED, GLARE, JAMMER_SHOCK, JAMMER_STRIKE, JAMMER_THROW, RESTART_BOOST, RESTART_BURN, RESTART_SECONDS, rulesFor, SHOCK_COST, SHOCK_REACH } from './rules';
 import { Shock } from './shock';
+import { Shade } from './shade';
 import { buildSkyline, reflections } from './skyline';
+import { Weather } from './weather';
 
 type Cause = 'thug' | 'gunner' | 'gas' | 'fall' | 'drone' | 'grid';
 
-const MAX_BATARANGS = 3;
-const BATARANG_SECONDS = 3.5;
+const MAX_QUILLS = 3;
+const QUILL_SECONDS = 3.5;
 /** Standing on one roof this long brings the goons to it. */
 const LINGER_SECONDS = 24;
 const FALL_MARK = 16;
@@ -58,10 +60,10 @@ function setup(kit: Kit): Game {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.12, 900);
   camera.rotation.order = 'YXZ';
-  kit.renderer.toneMappingExposure = 1.25;
+  kit.renderer.toneMappingExposure = 1.4;
   // One sky for every surface to reflect. Kept low: the moon, the torches and the windows do the lighting.
   scene.environment = reflections(kit);
-  scene.environmentIntensity = 0.5;
+  scene.environmentIntensity = 0.7;
 
   const city = new City();
   const skyline = buildSkyline(kit, scene, city);
@@ -73,12 +75,14 @@ function setup(kit: Kit): Game {
   const signal = buildSignal(kit, scene, city);
   const foes = new Foes(kit, scene, city, particles);
   const balloons = new Balloons(kit, scene, city, particles);
-  const batarangs = new Batarangs(kit, scene, city, particles);
-  const line = new Line(scene);
+  const quills = new Quills(kit, scene, city, particles);
+  const line = new Line(kit, scene);
   const cells = new Cells(kit, scene, city);
   const drones = new Drones(kit, scene, city, particles);
   const airship = new Airship(kit, scene, city, particles);
   const shock = new Shock(scene, particles);
+  const weather = new Weather(kit, scene, city, particles);
+  const shade = new Shade(kit, scene, city);
   const sound = createSound(kit);
 
   // ---- the run -------------------------------------------------------------------
@@ -113,12 +117,15 @@ function setup(kit: Kit): Game {
   /** Each engine rouses the building once. */
   const roused = new Set<number>();
   let prompted = -1;
-  let charges = MAX_BATARANGS;
+  let charges = MAX_QUILLS;
   let refill = 0;
   let linger = 0;
   let lingerRoof = -1;
   let lingerCalls = 0;
   let warned = false;
+  /** Seconds since the night was won, for the sparks over the roofs. 0: it has not been. */
+  let victory = 0;
+  let stepAt = 0;
   let fallWarned = 0;
   let hitStop = 0;
   let downed = 0;
@@ -162,17 +169,45 @@ function setup(kit: Kit): Game {
   };
   const nearness = (x: number, y: number, z: number, reach: number): number => Math.max(0, 1 - Math.hypot(x - camera.position.x, y - camera.position.y, z - camera.position.z) / reach);
 
+  /** Which ear a sound belongs to: -1 left of the view, 1 right of it. */
+  const side = (x: number, z: number): number => {
+    const dx = x - camera.position.x;
+    const dz = z - camera.position.z;
+    return ((dx * Math.cos(camYaw) - dz * Math.sin(camYaw)) / Math.max(4, Math.hypot(dx, dz))) * 0.8;
+  };
+  /** Feathers shaken loose, and spray thrown up off a wet roof. */
+  const shed = (count: number) => {
+    const p = player.at;
+    const v = player.velocity;
+    const off = (wide: number): number => (Math.random() - 0.5) * wide;
+    for (let n = 0; n < count; n += 1) {
+      particles.emit({
+        x: p.x + off(2.4), y: p.y + 1 + Math.random() * 0.8, z: p.z + off(2.4),
+        vx: v.x * 0.4 + off(3), vy: 1 + Math.random() * 1.5, vz: v.z * 0.4 + off(3),
+        life: 0.9 + Math.random() * 0.6, size: 0.13, r: 0.85, g: 0.42, b: 0.16, lift: -2.4, drag: 1.4,
+      });
+    }
+  };
+  const spray = (count: number, speed: number) => {
+    for (let n = 0; n < count; n += 1) {
+      const a = Math.random() * Math.PI * 2;
+      const v = speed * (0.4 + Math.random() * 0.6);
+      particles.emit({ x: player.at.x, y: player.at.y + 0.08, z: player.at.z, vx: Math.cos(a) * v, vy: 0.8 + Math.random() * speed * 0.5, vz: Math.sin(a) * v, life: 0.3 + Math.random() * 0.25, size: 0.09, r: 0.5, g: 0.64, b: 0.85, lift: -10, drag: 0.8 });
+    }
+  };
+
   const playerEvents: PlayerEvents = {
-    jump() { sound.play('jump'); },
-    glide(open) { sound.play(open ? 'cape' : 'fold'); if (open && lesson === 1) { lesson = 2; lessonAt = time + 2.2; } },
+    jump() { sound.play('jump'); spray(9, 2.6); },
+    glide(open) { sound.play(open ? 'cape' : 'fold'); if (open) shed(9); if (open && lesson === 1) { lesson = 2; lessonAt = time + 2.2; } },
     land(speed) {
       const p = player.at;
       if (speed > 24) { sound.play('heavy'); shakeBy(0.3); } else sound.play('land', 0.3 + speed / 30);
       if (speed > 9) particles.burst(p.x, p.y + 0.1, p.z, Math.min(26, Math.round(speed)), 3.4, 0.7, 0.45, 0.13, 0.14, 0.17);
+      spray(Math.min(34, 6 + Math.round(speed)), 2 + speed * 0.16);
     },
     fire() { sound.play('fire'); },
     latch() { sound.play('latch'); particles.burst(player.hook.x, player.hook.y, player.hook.z, 12, 5, 0.35, 0.12, 2.6, 2, 1, -10); if (lesson === 2) { lesson = 3; lessonAt = time + 5; } },
-    boost() { sound.play('boost'); },
+    boost() { sound.play('boost'); shed(7); shock.puff(player.at.x, player.at.y + 0.6, player.at.z); },
     noLedge() { sound.play('empty'); },
     strike() { sound.play('strike'); },
   };
@@ -198,9 +233,9 @@ function setup(kit: Kit): Game {
 
   const foeEvents: FoeEvents = {
     hurt,
-    spotted(foe: Foe) { sound.play('spotted'); if (foe.kind === 'gunner' && time > 5) tell('A gunner has you. Move when the red line stops.', 2.6); },
+    spotted(foe: Foe) { sound.play('spotted', 1, side(foe.at.x, foe.at.z)); if (foe.kind === 'gunner' && time > 5) tell('A gunner has you. Move when the red line stops.', 2.6); },
     swing() { sound.play('swing'); },
-    shot(foe: Foe) { sound.play('shot', 0.25 + nearness(foe.at.x, foe.at.y, foe.at.z, 60)); },
+    shot(foe: Foe) { sound.play('shot', 0.25 + nearness(foe.at.x, foe.at.y, foe.at.z, 60), side(foe.at.x, foe.at.z)); },
   };
 
   const land = (foe: Foe, fromX: number, fromZ: number) => {
@@ -218,7 +253,7 @@ function setup(kit: Kit): Game {
 
   const burst = (balloon: Balloon) => {
     balloons.pop(balloon);
-    sound.play('pop', 0.35 + nearness(balloon.at.x, balloon.at.y, balloon.at.z, 50));
+    sound.play('pop', 0.35 + nearness(balloon.at.x, balloon.at.y, balloon.at.z, 50), side(balloon.at.x, balloon.at.z));
     const caught = foes.gas(balloon.at.x, balloon.at.y, balloon.at.z, CLOUD_RADIUS + 1.5);
     if (caught > 0) { earn(caught * 40); sound.play('laugh', 0.6); tell(caught > 1 ? 'They breathed it in. Take them now.' : 'He breathed it in. Take him now.', 2.4); }
   };
@@ -263,7 +298,7 @@ function setup(kit: Kit): Game {
     skyline.strain = 0;
     signal.set(true);
     sound.play('signal');
-    tell('The airship is burning. The signal is clear: get to the lamp.', 5);
+    tell('The airship is burning. The Signal is clear: get to the lamp.', 5);
   };
   /** The last fight sends more men and another drone each time a jammer breaks. */
   const reinforce = () => {
@@ -275,10 +310,10 @@ function setup(kit: Kit): Game {
   };
   const droneEvents: DroneEvents = {
     hurt,
-    found(d) { sound.play('drone', 0.3 + nearness(d.at.x, d.at.y, d.at.z, 60)); once('drone', 'A drone. It calls goons to you, then lunges. Sidestep it, or lure it into a wall.', 5); },
-    glare(d) { sound.play('glare', 0.4 + nearness(d.at.x, d.at.y, d.at.z, 40)); },
-    lunge(d) { sound.play('lunge', 0.3 + nearness(d.at.x, d.at.y, d.at.z, 40)); },
-    crashed(d) { wrecked += 1; earn(140); gain(0.25); note('Drone wrecked itself'); sound.play('wreck', 0.4 + nearness(d.at.x, d.at.y, d.at.z, 50)); shock.flash(d.at.x, d.at.y, d.at.z, 0xffa040, 0.7); },
+    found(d) { sound.play('drone', 0.3 + nearness(d.at.x, d.at.y, d.at.z, 60), side(d.at.x, d.at.z)); once('drone', 'A drone. It calls goons to you, then lunges. Sidestep it, or lure it into a wall.', 5); },
+    glare(d) { sound.play('glare', 0.4 + nearness(d.at.x, d.at.y, d.at.z, 40), side(d.at.x, d.at.z)); },
+    lunge(d) { sound.play('lunge', 0.3 + nearness(d.at.x, d.at.y, d.at.z, 40), side(d.at.x, d.at.z)); },
+    crashed(d) { wrecked += 1; earn(140); gain(0.25); note('Drone wrecked itself'); sound.play('wreck', 0.4 + nearness(d.at.x, d.at.y, d.at.z, 50), side(d.at.x, d.at.z)); shock.flash(d.at.x, d.at.y, d.at.z, 0xffa040, 0.7); },
   };
   const shipEvents: ShipEvents = {
     caught() {
@@ -295,7 +330,7 @@ function setup(kit: Kit): Game {
       skyline.strain = 0.2;
       sound.play('horn');
       shakeBy(0.3);
-      tell('It is jamming the signal and draining the grid. Throw at the three jammers, or leap out and strike them for three times the damage.', 6);
+      tell('It is jamming the Signal and draining the grid. Throw at the three jammers, or leap out and strike them for three times the damage.', 6);
       foes.garrison(city.signal, 1, 0);
     },
   };
@@ -346,7 +381,7 @@ function setup(kit: Kit): Game {
     if (player.mode === 'glide' && player.velocity.length() > 22) gain(dt * 0.05);
   };
 
-  const batarangEvents: BatarangEvents = {
+  const quillEvents: QuillEvents = {
     foe(foe) {
       sound.play('hit');
       particles.burst(foe.at.x, foe.at.y + 1.4, foe.at.z, 8, 4, 0.3, 0.16, 1.4, 1.8, 2.4);
@@ -365,9 +400,11 @@ function setup(kit: Kit): Game {
     restart = 0;
     skyline.light(n);
     health = Math.min(1, health + 0.4);
-    charges = MAX_BATARANGS;
+    charges = MAX_QUILLS;
     carrying -= CELLS_NEEDED[lit - 1];
     shock.flash(g.x, g.y + 4, g.z, DISTRICTS[n].colour, 1);
+    sound.play('spill');
+    shock.wave(g.x, g.y + 0.6, g.z, DISTRICTS[n].colour);
     earn(600 + Math.max(0, 240 - time * 0.5));
     foes.pace = rules.pace + lit * 0.1;
     drones.pace = rules.pace + lit * 0.08;
@@ -382,7 +419,7 @@ function setup(kit: Kit): Game {
       sound.play('signal');
       airship.moor(rules.jammer);
       foes.garrison(city.signal, Math.max(1, rules.guards - 1), 1);
-      tell('All three districts are lit and the Bat-Signal burns. The airship is making for it. Go.', 6);
+      tell('All three districts are lit and your Signal burns. The airship is making for it. Go.', 6);
     } else {
       tell(lit === rules.lampFrom ? `${DISTRICTS[n].name} is lit. The airship has its searchlight on: keep out of the beam.${lit === 2 ? ' The last generator takes three cells.' : ''}` : `${DISTRICTS[n].name} is lit. Balloons are being cut loose, and drones are up.${lit === 2 ? ' The last generator takes three cells.' : ''}`, 5.5);
       laughIn = 1.6;
@@ -395,6 +432,11 @@ function setup(kit: Kit): Game {
     sound.crank(0);
     line.hide();
     if (won) {
+      victory = 0.01;
+      // Folly's crew takes to its heels, and the storm goes with it.
+      foes.clear();
+      drones.clear();
+      carrying = 0;
       progress = 1;
       earn(1000 + health * 500 + grid * 400 + Math.max(0, 480 - time) * 4);
       sound.play('win');
@@ -405,14 +447,14 @@ function setup(kit: Kit): Game {
       thug: 'The goons beat you down on the rooftops.',
       gunner: 'You stayed in a gunner\'s line too long.',
       gas: 'One lungful of laughing gas too many.',
-      fall: 'You hit the street. Gotham stays in the dark.',
+      fall: 'You hit the street. The city stays in the dark.',
       drone: 'A drone ran you down.',
       grid: 'The airship drained the grid before you could break its jammers.',
     };
     kit.end({
       won,
-      title: won ? 'Gotham has its lights back' : lit > 0 ? `Lost with ${lit} of 3 districts lit` : 'The blackout holds',
-      reason: won ? 'Three districts lit, the airship driven off, and you answered the signal.' : why[lastCause],
+      title: won ? 'The city has its lights back' : lit > 0 ? `Lost with ${lit} of 3 districts lit` : 'The blackout holds',
+      reason: won ? 'Three districts lit, the airship driven off, and you answered the Signal.' : why[lastCause],
       results: [
         { label: 'Time', value: clockText(time) },
         { label: 'Districts lit', value: `${lit} of 3` },
@@ -477,6 +519,7 @@ function setup(kit: Kit): Game {
     camera.updateMatrixWorld(true);
   };
 
+  let storm = 0;
   /** What moves whether or not a run is being played. */
   const animate = (dt: number, working: number) => {
     clock += dt;
@@ -484,9 +527,21 @@ function setup(kit: Kit): Game {
     hero.group.rotation.y = player.facing;
     hero.update(dt, {
       time: clock, mode: player.mode, speed: player.speed, rise: player.velocity.y, bank: player.bank, pitch: player.pitch,
-      working, throwing: player.throwing, crouch: player.crouch, perched: player.perched,
+      working, throwing: player.throwing, crouch: player.crouch, perched: player.perched, charge: started ? charge : 0.8,
     });
+    let glow = 0;
+    for (const level of skyline.lit) glow += level / 3;
+    storm = victory > 0 ? 0 : started ? Math.min(1, lit * 0.24 + (airship.state === 'jam' ? 0.35 : 0)) : 0.25;
+    weather.update(dt, clock, camera.position, storm, glow, (level) => sound.play('thunder', level * (started && !over ? 1 : 0.6), Math.sin(weather.bolt + camYaw) * 0.7));
+    skyline.flash = weather.flash;
+    skyline.bolt = weather.bolt;
     skyline.update(dt, clock, focus);
+    // His shadow falls straight down in a glide, so he can see where he would land.
+    shade.begin();
+    shade.under(player.at.x, player.at.y, player.at.z, player.mode === 'glide' ? 1.7 : 0.8);
+    for (const f of foes.list) if (f.used && f.at.distanceTo(player.at) < 90) shade.under(f.at.x, f.at.y, f.at.z, f.state === 'down' ? 1.2 : 0.75);
+    for (const d of drones.list) if (d.alive && d.at.distanceTo(player.at) < 90) shade.under(d.at.x, d.at.y, d.at.z, 1.1);
+    shade.end();
     for (const g of generators) g.update(dt, clock, g.district === restartAt ? working * (0.3 + restart / RESTART_SECONDS) : 0, kit.reducedMotion, Math.hypot(g.x - camera.position.x, g.z - camera.position.z));
     signal.update(dt, clock);
     shock.update(dt, player.at, started ? carrying : 0, kit.reducedMotion);
@@ -539,14 +594,14 @@ function setup(kit: Kit): Game {
     if (time < lessonAt || time < quiet) return;
     if (lesson === 0) {
       lesson = 1;
-      tell(`${press(input, 'jump')} to leap, and again in the air to open the cape. Fly through the blue light below.`, 7);
+      tell(`${press(input, 'jump')} to leap, and again in the air to open your wings. Fly through the blue light below.`, 7);
     } else if (lesson === 2 && player.aimed) {
       lessonAt = time + 12;
       tell(`${press(input, 'primary')} to grapple to the bracketed ledge.`, 4);
     } else if (lesson === 3 && carrying > 0) {
       lesson = 4;
       lessonAt = time + 12;
-      tell(`Forward dives, back climbs. ${press(input, 'secondary')} to send a batarang at a balloon or a goon.`, 6);
+      tell(`Forward dives, back climbs. ${press(input, 'secondary')} to throw a quill at a balloon or a goon.`, 6);
     } else if (charge >= SHOCK_COST && !told.has('charge')) {
       lessonAt = time + 6;
       once('charge', `Charged. ${press(input, 'use')} to let off a shock, or save it to start a generator twice as fast.`, 6);
@@ -568,9 +623,9 @@ function setup(kit: Kit): Game {
       const s = city.start;
       player.place(s.x, s.roof, s.z + 5, Math.PI);
       camYaw = 0; camPitch = -0.12; camReach = 5.6; shake = 0;
-      time = 0; score = 0; progress = 0; health = 1; over = false; fell = false; started = true;
+      time = 0; score = 0; progress = 0; health = 1; victory = 0; over = false; fell = false; started = true;
       invulnerable = 0; hurtFlash = 0; gas = 0; lit = 0; restart = 0; restartAt = -1; restartOf = -1; roused.clear(); prompted = -1;
-      charges = MAX_BATARANGS; refill = 0; linger = 0; lingerRoof = -1; lingerCalls = 0; warned = false; fallWarned = 0; hitStop = 0;
+      charges = MAX_QUILLS; refill = 0; linger = 0; lingerRoof = -1; lingerCalls = 0; warned = false; fallWarned = 0; hitStop = 0;
       downed = 0; popped = 0; silent = 0; lastCause = 'thug'; laughIn = 24; lesson = 0; lessonAt = 0.4; quiet = 0;
       carrying = 0; charge = 0; wrecked = 0; skims = 0; grid = 1; gridWarned = 0; blow.level = 0; notes.length = 0;
       gaps.clear(); skimmed.clear(); told.clear();
@@ -587,7 +642,7 @@ function setup(kit: Kit): Game {
       foes.clear();
       foes.pace = rules.pace;
       balloons.reset();
-      batarangs.clear();
+      quills.clear();
       particles.clear();
       line.hide();
       sound.crank(0);
@@ -651,6 +706,7 @@ function setup(kit: Kit): Game {
         const g = generators[near];
         player.facing = Math.atan2(g.x - player.at.x, g.z - player.at.z);
         if (Math.random() < dt * 22) particles.burst(g.x - 1, g.y + 1.4, g.z + (player.at.z > g.z ? 1.5 : -1.5), 2, 4, 0.4, 0.12, 2.8, 2, 0.9, -12);
+        if (Math.random() < dt * 9) sound.play('spark', 0.5 + Math.random() * 0.5);
         if (!roused.has(near) && restart > 0.7) {
           roused.add(near);
           if (foes.call(g.building, player, 1 + (lit > 0 ? 1 : 0), lit > 1 || rules.guards > 2 ? 1 : 0) > 0) { sound.play('door'); tell('They heard the engine. More goons at the roof door.', 3); }
@@ -677,9 +733,9 @@ function setup(kit: Kit): Game {
         if (quarry && (!target || !player.grounded)) player.strikeAt(scratch.copy(quarry.at).setY(quarry.at.y - 1.1), camYaw, input.move, true);
         else player.strikeAt(target ? target.at : null, camYaw, input.move);
       }
-      if (charges < MAX_BATARANGS) {
+      if (charges < MAX_QUILLS) {
         refill += dt;
-        if (refill >= BATARANG_SECONDS) { refill = 0; charges += 1; sound.play('ready'); }
+        if (refill >= QUILL_SECONDS) { refill = 0; charges += 1; sound.play('ready'); }
       }
       if (input.pressed('secondary')) {
         if (charges <= 0) sound.play('empty');
@@ -713,7 +769,7 @@ function setup(kit: Kit): Game {
           const drifting = balloons.nearest(camera.position, look, THROW_RANGE + 6, least);
           const balloon = drifting ? drifting.balloon : null;
           scratch.copy(camera.position).addScaledVector(look, 40).sub(player.chest);
-          batarangs.throwFrom(player.chest, scratch, balloon || quarry ? null : foe, balloon, balloon ? null : quarry);
+          quills.throwFrom(player.chest, scratch, balloon || quarry ? null : foe, balloon, balloon ? null : quarry);
           if (player.mode === 'ground' && player.speed < 2) player.facing = camYaw + Math.PI;
         }
       }
@@ -749,7 +805,7 @@ function setup(kit: Kit): Game {
         hurt(0.13, touched.at.x, touched.at.z, 'gas');
         sound.play('laugh', 0.8);
       }
-      batarangs.update(step, batarangEvents);
+      quills.update(step, quillEvents);
       const cell = cells.update(step, clock, player.chest, camera.position, carrying);
       if (cell) {
         cell.taken = true;
@@ -808,21 +864,33 @@ function setup(kit: Kit): Game {
         particles.emit({ x: player.at.x + Math.cos(player.facing) * s * 2, y: player.at.y + 1, z: player.at.z - Math.sin(player.facing) * s * 2, vx: 0, vy: 0, vz: 0, life: 0.5, size: 0.12, r: 0.3, g: 0.38, b: 0.52 });
       }
 
+      // Boots on a wet roof, a splash with each.
+      if (player.mode === 'ground' && player.speed > 1.5) {
+        stepAt += step * (4 + player.speed * 1.25);
+        if (stepAt > Math.PI) { stepAt -= Math.PI; sound.play('step', 0.4 + Math.min(0.6, player.speed / 14), Math.random() * 0.2 - 0.1); spray(3, 1.4); }
+      }
+      // The wind of a fast dive, drawn past him.
+      if (!player.grounded && player.velocity.length() > 19 && !kit.reducedMotion && Math.random() < dt * 40) {
+        const a = Math.random() * Math.PI * 2;
+        const r = 2.4 + Math.random() * 3;
+        particles.emit({ x: camera.position.x + look.x * 9 + right.x * Math.cos(a) * r, y: camera.position.y + look.y * 9 + Math.sin(a) * r, z: camera.position.z + look.z * 9 + right.z * Math.cos(a) * r, vx: -player.velocity.x * 0.3, vy: -player.velocity.y * 0.3, vz: -player.velocity.z * 0.3, life: 0.3, size: 0.09, r: 0.5, g: 0.6, b: 0.8 });
+      }
+
       const danger = Math.min(1, (foes.hunting + drones.hunting) / 3);
-      sound.update(dt, { wind: player.grounded ? 0 : Math.min(1, player.velocity.length() / 30), lit, danger, hum: humNear(), ship: shipNear(), peak: airship.state === 'jam', playing: true });
+      sound.update(dt, { wind: player.grounded ? 0 : Math.min(1, player.velocity.length() / 30), lit, danger, hum: humNear(), ship: shipNear(), peak: airship.state === 'jam', rain: 0.45 + storm * 0.55, pain: 1 - health, playing: true });
       teach(input);
 
       // ---- read-outs --------------------------------------------------------------------------
       const hud = kit.hud;
       hud.crosshair(true);
-      if (freed()) hud.objective('Reach the Bat-Signal');
-      else if (airship.state === 'jam') hud.objective('Break the jammers over the signal');
-      else if (lit === 3) hud.objective('Get to the Bat-Signal');
+      if (freed()) hud.objective('Reach the Signal');
+      else if (airship.state === 'jam') hud.objective('Break the jammers over the Signal');
+      else if (lit === 3) hud.objective('Get to the Signal');
       else if (carrying < CELLS_NEEDED[lit]) hud.objective(`Find ${COUNTED[CELLS_NEEDED[lit] - carrying]}${carrying > 0 ? ' more' : ''} power cell${CELLS_NEEDED[lit] - carrying > 1 ? 's' : ''}`);
       else if (restartAt >= 0) hud.objective(`Restart the ${DISTRICTS[restartAt].name.replace('The ', '')} generator`);
       else hud.objective(lit === 2 ? 'Take the cells to the last generator' : 'Take the cells to a generator');
       hud.meter('health', 'Health', health);
-      hud.meter('batarang', 'Batarangs', (charges + (charges < MAX_BATARANGS ? refill / BATARANG_SECONDS : 0)) / MAX_BATARANGS);
+      hud.meter('quills', 'Quills', (charges + (charges < MAX_QUILLS ? refill / QUILL_SECONDS : 0)) / MAX_QUILLS);
       hud.meter('charge', 'Charge', charge);
       hud.meter('grid', 'Grid', airship.state === 'jam' ? grid : null);
       hud.counter('lit', 'Districts', `${lit} / 3`);
@@ -832,7 +900,7 @@ function setup(kit: Kit): Game {
 
       markers.length = 0;
       if (airship.state === 'jam') { for (const j of airship.jammers) if (j.alive) markers.push({ x: j.at.x, y: j.at.y + 2.4, z: j.at.z, color: 'rgba(255, 170, 84, 0.98)', urgent: true }); }
-      else if (lit === 3) markers.push({ x: signal.at.x, y: signal.at.y + 6, z: signal.at.z, color: 'rgba(255, 226, 140, 0.98)', urgent: true });
+      else if (lit === 3) markers.push({ x: signal.at.x, y: signal.at.y + 6, z: signal.at.z, color: 'rgba(142, 244, 220, 0.98)', urgent: true });
       else if (carrying < CELLS_NEEDED[lit]) for (const c of cells.nearest(player.at, time < 12 ? 1 : 3)) markers.push({ x: c.at.x, y: c.at.y + 2.6, z: c.at.z, color: 'rgba(124, 178, 255, 0.98)', block: true });
       else for (const g of generators) if (!g.on) markers.push({ x: g.x, y: g.y + 6, z: g.z, color: 'rgba(255, 120, 92, 0.98)' });
       alerts.length = 0;
@@ -870,13 +938,28 @@ function setup(kit: Kit): Game {
         camYaw = (camera.aspect < 1 ? -0.12 : 0.16) + Math.sin(clock * 0.07) * 0.1;
         camPitch = camera.aspect < 1 ? -0.06 : 0.16; // on an upright phone the signal shows over the menu
       }
-      else if (!fell) camYaw += dt * 0.1;
+      else if (!fell) {
+        camYaw += dt * 0.1;
+        // Level out over the roofs, and up a little at the rockets after a win.
+        camPitch += ((victory > 0 ? 0.08 : -0.1) - camPitch) * Math.min(1, dt * 1.2);
+      }
       if (fell) camera.updateMatrixWorld(true); else { player.mode = 'ground'; placeCamera(dt, false); }
+      if (victory > 0) {
+        // The night is won: the rain lifts and rockets go up from the roofs.
+        victory += dt;
+        if (Math.floor(victory / 0.55) !== Math.floor((victory - dt) / 0.55) && victory < 40) {
+          const a = camYaw + (Math.random() - 0.5) * 1.3;
+          const r = 34 + Math.random() * 46;
+          const warm = Math.random();
+          particles.burst(player.at.x - Math.sin(a) * r, player.at.y + 10 + Math.random() * 20, player.at.z - Math.cos(a) * r, 46, 11, 1.7, 0.6, warm < 0.6 ? 3 : 0.8, warm < 0.6 ? 1.7 : 2.6, warm < 0.6 ? 0.6 : 2.2, -4);
+          if (Math.random() < 0.5) sound.play('pop', 0.12, Math.random() - 0.5);
+        }
+      }
       animate(dt, 0);
       line.hide();
       balloons.update(dt, clock, scratch.set(player.at.x, -400, player.at.z), 0, 0);
       airship.update(dt, clock, player, null, 1);
-      sound.update(dt, { wind: 0.12, lit, danger: 0, hum: humNear(), ship: shipNear() * 0.5, peak: false, playing: false });
+      sound.update(dt, { wind: 0.12, lit, danger: 0, hum: humNear(), ship: shipNear() * 0.5, peak: false, rain: victory > 0 ? 0.12 : 0.5, pain: 0, playing: false });
       sound.crank(0);
       clearOverlay(kit.hud.canvas);
     },
@@ -886,7 +969,7 @@ function setup(kit: Kit): Game {
         progress,
         health,
         stats: {
-          moveSpeed: RUN, glideSpeed: GLIDE, grappleRange: GRAPPLE_RANGE, batarangs: MAX_BATARANGS, batarangsReady: charges,
+          moveSpeed: RUN, glideSpeed: GLIDE, grappleRange: GRAPPLE_RANGE, quills: MAX_QUILLS, quillsReady: charges,
           strikeDamage: 1, hitsToFall: Math.ceil(1 / (foes.damage * rules.hurt)), districtsLit: lit,
           cellsCarried: carrying, charge: Math.round(charge * 100), shockRange: SHOCK_REACH, dronesUp: drones.wanted, jammersLeft: airship.left, gridLeft: Math.round(grid * 100),
         },
@@ -905,10 +988,10 @@ function setup(kit: Kit): Game {
 }
 
 export const gameDefinition: GameDefinition = {
-  title: 'Gotham Blackout',
+  title: 'Nightjar Blackout',
   tagline: 'Three generators. One signal. Do not touch the street.',
-  briefing: 'The Joker has cut the power and strung laughing gas across the skyline. Glide and grapple over the roofs, take power cells to a generator in each district, then break the airship that guards the Bat-Signal.',
-  theme: { accent: '#ffd35c', ink: '#eef2fb', surface: '#0a0f1a' },
+  briefing: 'Professor Folly has cut the power to Vesper City and strung laughing gas across the skyline. You are the Nightjar. Glide and grapple over the roofs, carry power cells to a generator in each district, then break the airship that guards your Signal.',
+  theme: { accent: '#ffb347', ink: '#eef2fb', surface: '#0b111c' },
   actions: { primary: 'Grapple', secondary: 'Throw', jump: 'Glide', dash: 'Strike', use: 'Power' },
   options: [
     { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'first', label: 'Easy' }, { id: 'patrol', label: 'Normal' }, { id: 'dark', label: 'Hard' }] },
