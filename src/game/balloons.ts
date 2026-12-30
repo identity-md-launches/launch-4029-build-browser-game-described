@@ -34,7 +34,7 @@ export class Balloons {
   private size = new THREE.Vector3();
   private looseIn = 6;
 
-  constructor(kit: Kit, scene: THREE.Scene, city: City, private particles: Particles) {
+  constructor(kit: Kit, scene: THREE.Scene, private city: City, private particles: Particles) {
     const rand = makeRng(1940);
     const ropes: number[] = [];
     const add = (x: number, y: number, z: number) => {
@@ -135,8 +135,8 @@ export class Balloons {
     this.particles.burst(b.at.x, b.at.y, b.at.z, 10, 9, 0.6, 0.2, 2, 1.5, 0.8, -8);
   }
 
-  /** The balloon a throw would go for. */
-  nearest(eye: THREE.Vector3, look: THREE.Vector3, reach: number, spread: number): { balloon: Balloon; angle: number } | null {
+  /** The balloon a throw would go for: near the crosshair, with no building between it and his hand. */
+  nearest(eye: THREE.Vector3, look: THREE.Vector3, reach: number, spread: number, hand: THREE.Vector3): { balloon: Balloon; angle: number } | null {
     let best: { balloon: Balloon; angle: number } | null = null;
     for (const b of this.list) {
       if (!b.alive) continue;
@@ -146,7 +146,7 @@ export class Balloons {
       const far = Math.hypot(dx, dy, dz);
       if (far > reach) continue;
       const angle = Math.acos(Math.min(1, (dx * look.x + dy * look.y + dz * look.z) / Math.max(0.01, far)));
-      if (angle < spread && (!best || angle < best.angle)) best = { balloon: b, angle };
+      if (angle < spread && (!best || angle < best.angle) && this.city.clear(hand.x, hand.y, hand.z, b.at.x, b.at.y, b.at.z)) best = { balloon: b, angle };
     }
     return best;
   }

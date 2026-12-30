@@ -122,11 +122,14 @@ The kit reports its layout every frame through `kit.hud.layout()`. `hudroom.ts` 
 
 | Shape | Compass | Markers |
 | --- | --- | --- |
-| wide | top centre, up to 360px | free within 46px of the edges; off-screen ones become edge arrows |
+| wide | top centre, up to 360px | 46px in from the edges of the free box; off-screen ones become edge arrows |
 | upright phone | under the objective and pause button, full free width | inside the free box; arrows and distances step clear of each other |
 | phone on its side | in the gap between objective and counters | inside the free box |
 
-The ledge bracket and the warnings are clipped to the free area with `keepClear`. On an upright phone the
+The markers and arrows start from the left edge of `layout().free`, so a notch never covers one. The ledge bracket and
+the warnings are clipped to the free area with `keepClear`. The restart ring is moved instead of clipped: its centre
+stays 24px inside the free area and below the compass, so it shows for as long as Power is held, wherever the camera
+points. On an upright phone the
 camera stands up to half as far back again and nearer the middle, and the title view tips down so the
 signal shows above the menu (`placeCamera` and `idle` in `index.ts`).
 
@@ -157,14 +160,17 @@ use the kit's radii.
 | Ground patches | `shade.ts`, `Shade` | one still mesh for things, one instanced for people and drones |
 | Goons | `foes.ts`, `Foes` | thugs rush, gunners aim along a red line that stops 0.3s before they fire; at most two attack at once |
 | Laughing gas | `balloons.ts`, `Balloons` | tied balloons, drifting ones after the first district, clouds that also work on goons |
-| Quills, line, generators, Signal | `gear.ts` | |
+| Quills, line, generators, Signal | `gear.ts` | a wall stops every throw, and a balloon behind a building is never picked as the target |
+| Drawing | `render` in `index.ts` | the composer works in drawing-buffer pixels (its own pixel ratio is 1) and is rebuilt when the quality changes |
+| Title and end screens | `toPerch` and `idle` in `index.ts` | quitting returns him to the title perch; after a loss he falls if he was in the air, and goons and drones go back to their rounds; with reduced motion the camera holds still |
 | Rules | `rules.ts` | the numbers and what each difficulty changes |
 | Power cells | `cells.ts`, `Cells` | nine a night, seven needed; different roofs each run |
 | Drones | `drones.ts`, `Drones` | roam, chase, glare, lunge, dazed; they stay on the far side of him from the camera |
 | Airship and jammers | `airship.ts`, `Airship` | circle, search, moor, jam, flee; soft-edged beam shader |
 | Shock and flashes | `shock.ts`, `Shock` | one lamp serves every flash, so no light is ever added in play; also the wave from a restarted generator |
 | HUD read-outs | `index.ts` | meters: health, quills, charge, and grid in the last fight; counters: districts, score, and cells or jammers |
-| Overlay | `overlay.ts`, `drawOverlay` | states: ledge or none, suspicion, found, hurt, gas, restarting |
+| Overlay | `overlay.ts`, `drawOverlay` | states: ledge ready (blue, moving), ledge while the line winds in (small, grey, still) or none, suspicion, found, hurt, gas, restarting |
+| Answers to a refused press | `refuse` in `index.ts` | "Quills recharging", "Line winding in", "Not enough charge", with a sound; the Quills meter counts whole quills, so an empty bar means no throw |
 | Sound | `audio.ts`, `createSound` | beds: wind by speed, rain by storm, strings by districts lit, drums when hunted, a steam-organ waltz near the airship, a heartbeat when badly hurt; 44 effects, panned to where they happen |
 
 Focus rings, keyboard order and button states on the menus are the kit's.
@@ -180,7 +186,7 @@ Focus rings, keyboard order and button states on the menus are the kit's.
 
 ## Validation
 
-Stage 3, December 2026, on the worker's machine in Playwright's headless Chromium with software rendering
+The first pass of stage 3, December 2026, on the worker's machine in Playwright's headless Chromium with software rendering
 (SwiftShader). The build, typecheck, probe, export and mouse grapple checks ran on the final source. The other
 checks ran on it or on builds that differ from it only in the wording of a few lines and the level of one sound.
 None of the test code is delivered.
@@ -209,15 +215,42 @@ Looked at as drawn pictures, before the last wording and sound-level changes: th
 view from above, a generator, goons, balloons, the lit city, the jammers, lightning and the ending at 1280 by 720 on
 high quality; goons on low; the opening at 390 by 844; the title and last fight at 844 by 390.
 
+### Revision after an independent review, December 2026
+
+Each reported defect was first measured on the previous source, then again on this one, by driving the real kit
+and game frame by frame in headless Chromium with software rendering. The test code is not delivered.
+
+| Check | Before | Now |
+| --- | --- | --- |
+| Main render targets of the export at 390 by 844, pixel ratio 2 (drawing buffer 780 by 1688) | 1560 by 3376, 4 samples | 780 by 1688, 4 samples; 1688 by 780 after turning |
+| Quality high, medium, low, high during a run | samples stayed as first made (read in the source) | 4 samples, none, composer dropped, 4 samples |
+| Restart ring over 250 camera directions, with touch buttons up at 844 by 390 and 390 by 844, and at 1280 by 720 | crossed the Power button in the reported view | never touches a kit piece or the edge, always shown |
+| Edge arrows with a 47px left inset, nearest centre | 34px | 81px |
+| Throw at a target behind the Signal tower | passed through and hit | ends at the wall after 3.5 m, like any other; such a balloon is not picked |
+| Quills meter with none ready, 3 s into the refill | 28% | 0%, and a press says why |
+| Bracket while the line winds in | looked ready | grey, and a press says why |
+| Loss in mid-air | stood on nothing | falls to a roof, or into the street |
+| Goons and drones 3 s after a loss | 0 of 21 moved | 19 of 21 moved, none hostile |
+| Camera travel over 2 s behind the menus with reduced motion | up to 1.14 | 0 on the title, after quitting and after a loss |
+
+Also run on this source: `npm run build` and `npx tsc --noEmit` pass; the design probe is 15 of 16 as before (the
+kit's menu card, with WebGL drawing skipped); the export in real time at 1280 by 720, 390 by 844 and 844 by 390
+starts, throws, pauses, quits to the title and starts again with no errors, outside requests or sideways scroll; and
+a run was taken through three districts, the jammers and the Signal to a win, with progress never falling. That run
+moved the player from place to place by script and kept his health up: it checks the rules, not the difficulty.
+
+Open, and not fixable in `src/game`: a touch tap that begins and ends between two frames is lost, because
+`setTouchAction` in `src/platform/kit/input.ts` keeps no latch for touch as it does for keys. That file is protected.
+
 ### Review by Better Interface domain
 
 | Domain | Coverage | Findings and fixes |
 | --- | --- | --- |
-| Accessibility | Checked: keyboard start, pause and resume; focus ring seen on Play; touch targets by the probe; reduced motion read in the source (`src/game/index.ts:163`, `src/game/overlay.ts:78`), and it also stops the lightning flash (`src/game/weather.ts:165`). Not reviewed: screen reader, forced colours, 200% zoom | Open, medium: the page's viewport tag turns pinch zoom off (`index.html:5`). That file is the platform's and protected, so it was left. None open in the game's code |
-| Layout | Checked at 320, 390, 844 and 1280 wide | Open, low: a marker's distance can sit under the searchlight ring for a moment (`src/game/overlay.ts:328`) |
-| Writing | Checked: every line of help, warning and ending | Fixed, low: the Signal was written both with and without its capital (`src/game/index.ts:301`, `src/game/index.ts:333`, `src/game/index.ts:457`, `src/game/index.ts:887`). Left as it is: "Power" is a noun on a button, because the touch buttons take one short word and it has two uses |
+| Accessibility | Checked: keyboard start, pause and resume; focus ring seen on Play; touch targets by the probe; reduced motion measured behind the menus and read in the source (`src/game/index.ts:172`, `src/game/index.ts:984`, `src/game/overlay.ts:85`), and it also stops the lightning flash (`src/game/weather.ts:165`). Not reviewed: screen reader, forced colours, 200% zoom | Open, medium: the page's viewport tag turns pinch zoom off (`index.html:5`). That file is the platform's and protected, so it was left. None open in the game's code |
+| Layout | Checked at 320, 390, 844 and 1280 wide | Open, low: a marker's distance can sit under the searchlight ring for a moment (`src/game/overlay.ts:339`) |
+| Writing | Checked: every line of help, warning and ending | Fixed, low: the Signal was written both with and without its capital (`src/game/index.ts:311`, `src/game/index.ts:343`, `src/game/index.ts:471`, `src/game/index.ts:933`). Left as it is: "Power" is a noun on a button, because the touch buttons take one short word and it has two uses |
 | Typography | Checked by the probe and in pictures | one overlay style, 13px (`src/game/overlay.ts:45`), unchanged |
-| Colors | Menu contrast passes in the probe. Not measured: text over the moving world | Fixed, low: the gas edge was green after the gas became pink (`src/game/overlay.ts`). Overlay labels sit on a dark backing (`src/game/overlay.ts:57`) and were judged by eye |
+| Colors | Menu contrast passes in the probe. Not measured: text over the moving world | Fixed, low: the gas edge was green after the gas became pink (`src/game/overlay.ts`). Overlay labels sit on a dark backing (`src/game/overlay.ts:64`) and were judged by eye |
 | UI | Checked in pictures | Fixed, medium: people and props seemed to float on the roofs; they now have a dark patch beneath them (`src/game/shade.ts`). Fixed, low: light columns had hard edges (`src/game/beams.ts`) |
 
 ### Known limits
@@ -228,7 +261,7 @@ high quality; goons on low; the opening at 390 by 844; the title and last fight 
 - Nobody has listened to the sound. It was measured offline: the beds sit between -26.6 and -18.0 dB, and every
   effect makes a sound. The airship's explosion went over full scale (peak 1.17), was turned down
   (`src/game/audio.ts:355`) and was not measured again.
-- Changing quality in the middle of a run was not checked through to the end.
+- Changing quality in the middle of a run was checked for one frame at each level, not for a whole run.
 - A physical controller, a real phone, WebKit and Firefox were not tried.
 - A goon standing right in front of the camera can still block the view for a moment.
 - `og:image` is an embedded picture, because no image file may be added. Most sites that unfurl links want a

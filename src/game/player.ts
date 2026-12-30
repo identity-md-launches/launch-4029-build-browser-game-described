@@ -25,6 +25,8 @@ export interface PlayerEvents {
   latch(): void;
   boost(): void;
   noLedge(): void;
+  /** Grapple was pressed while the line was still winding in. */
+  notReady(): void;
   strike(): void;
 }
 
@@ -59,6 +61,16 @@ export class Player {
   private readonly push = new THREE.Vector3();
 
   constructor(private city: City, private events: PlayerEvents) {}
+
+  /** The line is wound in, and can go out again. */
+  get lineReady(): boolean { return this.grappleWait <= 0; }
+
+  /** Beaten: off the line and out of the glide, to fall from wherever he is. */
+  drop(): void {
+    this.lineOut = 0;
+    this.bank = 0;
+    this.mode = this.grounded ? 'ground' : 'air';
+  }
 
   place(x: number, y: number, z: number, facing: number): void {
     this.at.set(x, y, z);
@@ -147,9 +159,8 @@ export class Player {
         this.lineOut = 0.01;
         this.grounded = false;
         this.events.fire();
-      } else if (this.grappleWait <= 0) {
-        this.events.noLedge();
-      }
+      } else if (this.grappleWait <= 0) this.events.noLedge();
+      else this.events.notReady();
     }
 
     if (this.mode === 'reel') {

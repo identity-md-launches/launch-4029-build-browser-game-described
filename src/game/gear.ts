@@ -63,6 +63,17 @@ export class Quills {
     f.quarry = quarry;
   }
 
+  /** Ends a throw at the first wall within this step of its flight. */
+  private blocked(f: Flight, mesh: THREE.Mesh, step: number, events: QuillEvents): boolean {
+    const reach = this.city.ray(f.at, f.way, step);
+    if (reach >= step) return false;
+    f.on = false;
+    mesh.visible = false;
+    f.at.addScaledVector(f.way, reach);
+    events.wall(f.at.x, f.at.y, f.at.z);
+    return true;
+  }
+
   update(dt: number, events: QuillEvents): void {
     this.flights.forEach((f, n) => {
       const mesh = this.meshes[n];
@@ -76,19 +87,16 @@ export class Quills {
         if (f.foe) this.to.copy(f.foe.at).setY(f.foe.at.y + 1.35); else if (f.balloon) this.to.copy(f.balloon.at); else if (f.quarry) this.to.copy(f.quarry.at);
         this.to.sub(f.at);
         const far = this.to.length();
+        f.way.copy(this.to).multiplyScalar(1 / Math.max(0.001, far));
+        // A tower in the way stops it, whatever it was thrown at.
+        if (this.blocked(f, mesh, Math.min(go, far), events)) return;
         if (far <= go + 0.7) {
           f.on = false;
           mesh.visible = false;
           if (f.foe) events.foe(f.foe); else if (f.balloon) events.balloon(f.balloon); else if (f.quarry) events.quarry(f.quarry);
           return;
         }
-        f.way.copy(this.to).multiplyScalar(1 / far);
-      } else if (this.city.ray(f.at, f.way, go) < go) {
-        f.on = false;
-        mesh.visible = false;
-        events.wall(f.at.x, f.at.y, f.at.z);
-        return;
-      }
+      } else if (this.blocked(f, mesh, go, events)) return;
       f.at.addScaledVector(f.way, go);
       f.left -= go;
       if (f.left <= 0) { f.on = false; mesh.visible = false; return; }

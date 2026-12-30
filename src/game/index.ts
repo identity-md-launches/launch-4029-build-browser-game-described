@@ -52,6 +52,9 @@ const KEYS: Record<Action, [string, string, string]> = {
   use: ['E', 'X', 'Power'],
 };
 
+/** Nobody at the controls. */
+const RESTING: InputState = { move: { x: 0, y: 0 }, look: { x: 0, y: 0 }, held: () => false, pressed: () => false, device: 'keyboard' };
+
 function clockText(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 }
@@ -155,6 +158,12 @@ function setup(kit: Kit): Game {
   /** Things said once a run, the first time they are of use. */
   const told = new Set<string>();
   const once = (id: string, words: string, seconds: number): void => { if (!told.has(id)) { told.add(id); tell(words, seconds); } };
+  /** Says why a press did nothing. Pressing again keeps the words up instead of stacking them. */
+  const refuse = (words: string): void => {
+    sound.play('empty');
+    const said = notes.find((n) => n.words === words);
+    if (said) said.age = 0; else note(words);
+  };
   const note = (words: string): void => { notes.unshift({ words, age: 0 }); if (notes.length > 3) notes.length = 3; };
 
   const key = (input: InputState, action: Action): string => KEYS[action][input.device === 'touch' ? 2 : input.device === 'gamepad' ? 1 : 0];
@@ -209,6 +218,7 @@ function setup(kit: Kit): Game {
     latch() { sound.play('latch'); particles.burst(player.hook.x, player.hook.y, player.hook.z, 12, 5, 0.35, 0.12, 2.6, 2, 1, -10); if (lesson === 2) { lesson = 3; lessonAt = time + 5; } },
     boost() { sound.play('boost'); shed(7); shock.puff(player.at.x, player.at.y + 0.6, player.at.z); },
     noLedge() { sound.play('empty'); },
+    notReady() { refuse('Line winding in'); },
     strike() { sound.play('strike'); },
   };
   const player = new Player(city, playerEvents);
@@ -431,6 +441,7 @@ function setup(kit: Kit): Game {
     over = true;
     sound.crank(0);
     line.hide();
+    quills.clear();
     if (won) {
       victory = 0.01;
       // Folly's crew takes to its heels, and the storm goes with it.
@@ -442,6 +453,9 @@ function setup(kit: Kit): Game {
       sound.play('win');
     } else {
       sound.play('lose');
+      player.drop();
+      foes.standDown();
+      drones.standDown();
     }
     const why: Record<Cause, string> = {
       thug: 'The goons beat you down on the rooftops.',
@@ -574,12 +588,23 @@ function setup(kit: Kit): Game {
   let composer: EffectComposer | null = null;
   const sized = new THREE.Vector2();
   let composedAt = '';
+  let composedFor = kit.quality;
   const render = (renderer: THREE.WebGLRenderer) => {
+    // The number of samples belongs to the quality it was made at, and low has no use for it.
+    if (composer && composedFor !== kit.quality) {
+      for (const pass of composer.passes) pass.dispose();
+      composer.dispose();
+      composer = null;
+      composedAt = '';
+    }
     if (kit.quality === 'low') { renderer.render(scene, camera); return; }
     renderer.getDrawingBufferSize(sized);
     if (!composer) {
+      composedFor = kit.quality;
       const target = new THREE.WebGLRenderTarget(sized.x, sized.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 });
       composer = new EffectComposer(renderer, target);
+      // Its sizes below are already in the drawing buffer's own pixels, so it must not scale them again.
+      composer.setPixelRatio(1);
       composer.addPass(new RenderPass(scene, camera));
       composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.42, 0.6, 0.95));
       composer.addPass(new OutputPass());
@@ -613,6 +638,28 @@ function setup(kit: Kit): Game {
 
   const markers: Marker[] = [];
   const alerts: Array<{ x: number; y: number; z: number; level: number }> = [];
+
+  /** The title: he stands on the edge of the first roof, over a dark city, with his Signal in the cloud. */
+  const toPerch = () => {
+    started = false; over = false; fell = false;
+    lit = 0; carrying = 0; restart = 0; restartAt = -1; victory = 0;
+    foes.clear();
+    drones.clear();
+    airship.reset();
+    balloons.reset();
+    quills.clear();
+    shock.clear();
+    particles.clear();
+    line.hide();
+    skyline.reset();
+    for (const g of generators) g.on = false;
+    signal.set(true);
+    const s = city.start;
+    player.place(s.x, s.roof + 0.45, s.tiers[s.tiers.length - 1].z0 + 0.3, Math.PI);
+    player.perched = true;
+    camYaw = -0.12; camPitch = 0.16; camReach = 5.6; shake = 0;
+    placeCamera(0, true);
+  };
 
   const game: Game = {
     scene,
@@ -696,7 +743,7 @@ function setup(kit: Kit): Game {
       const working = near >= 0 && fuelled && input.held('use') && player.mode === 'ground';
       if (!(near >= 0 && fuelled) && input.pressed('use')) {
         if (charge >= SHOCK_COST) fireShock();
-        else { sound.play('empty'); note('Not enough charge'); }
+        else refuse('Not enough charge');
       }
       if (working) {
         // His own charge runs the engine up faster while it lasts.
@@ -738,7 +785,7 @@ function setup(kit: Kit): Game {
         if (refill >= QUILL_SECONDS) { refill = 0; charges += 1; sound.play('ready'); }
       }
       if (input.pressed('secondary')) {
-        if (charges <= 0) sound.play('empty');
+        if (charges <= 0) refuse('Quills recharging');
         else {
           charges -= 1;
           player.throwing = 1;
@@ -766,7 +813,7 @@ function setup(kit: Kit): Game {
               quarry = q;
             }
           }
-          const drifting = balloons.nearest(camera.position, look, THROW_RANGE + 6, least);
+          const drifting = balloons.nearest(camera.position, look, THROW_RANGE + 6, least, player.chest);
           const balloon = drifting ? drifting.balloon : null;
           scratch.copy(camera.position).addScaledVector(look, 40).sub(player.chest);
           quills.throwFrom(player.chest, scratch, balloon || quarry ? null : foe, balloon, balloon ? null : quarry);
@@ -890,7 +937,8 @@ function setup(kit: Kit): Game {
       else if (restartAt >= 0) hud.objective(`Restart the ${DISTRICTS[restartAt].name.replace('The ', '')} generator`);
       else hud.objective(lit === 2 ? 'Take the cells to the last generator' : 'Take the cells to a generator');
       hud.meter('health', 'Health', health);
-      hud.meter('quills', 'Quills', (charges + (charges < MAX_QUILLS ? refill / QUILL_SECONDS : 0)) / MAX_QUILLS);
+      // Whole quills only, so an empty bar means a throw will not go.
+      hud.meter('quills', 'Quills', charges / MAX_QUILLS);
       hud.meter('charge', 'Charge', charge);
       hud.meter('grid', 'Grid', airship.state === 'jam' ? grid : null);
       hud.counter('lit', 'Districts', `${lit} / 3`);
@@ -915,7 +963,7 @@ function setup(kit: Kit): Game {
       for (const d of drones.list) if (d.alive && d.state !== 'roam' && d.state !== 'dazed' && d.at.distanceTo(player.at) < 55) alerts.push({ x: d.at.x, y: d.at.y + 1.3, z: d.at.z, level: 1 });
       drawOverlay(hud.canvas, hud.layout(), {
         camera, markers, playerX: player.at.x, playerZ: player.at.z, health, hurt: hurtFlash, gas: gassed,
-        ledge: player.aimed ? { x: player.ledge.x, y: player.ledge.y, z: player.ledge.z, distance: 0 } : null,
+        ledge: player.aimed ? { x: player.ledge.x, y: player.ledge.y, z: player.ledge.z, ready: player.lineReady && !working } : null,
         alerts,
         channel: restartAt >= 0 && restart > 0 ? { x: generators[restartAt].x, y: generators[restartAt].y + 3.4, z: generators[restartAt].z, progress: restart / RESTART_SECONDS } : null,
         blow: blow.level > 0 ? blow : null, exposure: airship.exposure, notes,
@@ -930,20 +978,30 @@ function setup(kit: Kit): Game {
     },
     idle(dt: number) {
       // Title: he stands on the edge with the signal in the cloud. End: the city goes on without him.
+      if (started && !over) toPerch(); // he gave the run up from the pause screen
       hurtFlash = 0;
       gas = 0;
-      player.velocity.set(0, 0, 0);
-      player.speed = 0;
+      const still = kit.reducedMotion;
+      const falling = over && !player.grounded && !fell;
       if (!started) {
-        camYaw = (camera.aspect < 1 ? -0.12 : 0.16) + Math.sin(clock * 0.07) * 0.1;
+        camYaw = (camera.aspect < 1 ? -0.12 : 0.16) + (still ? 0 : Math.sin(clock * 0.07) * 0.1);
         camPitch = camera.aspect < 1 ? -0.06 : 0.16; // on an upright phone the signal shows over the menu
-      }
-      else if (!fell) {
+      } else if (!fell && !still) {
         camYaw += dt * 0.1;
         // Level out over the roofs, and up a little at the rockets after a win.
         camPitch += ((victory > 0 ? 0.08 : -0.1) - camPitch) * Math.min(1, dt * 1.2);
       }
-      if (fell) camera.updateMatrixWorld(true); else { player.mode = 'ground'; placeCamera(dt, false); }
+      if (falling) {
+        // Beaten in the air, he comes down: onto a roof, or into the street, where the camera leaves him.
+        player.update(dt, RESTING, camYaw, 1, 0);
+        if (player.at.y < STREET) { fell = true; sound.play('heavy'); }
+      } else {
+        player.velocity.set(0, 0, 0);
+        player.speed = 0;
+        if (!fell) player.mode = 'ground';
+      }
+      // Behind the end screen the picture holds still for a player who asked for less motion.
+      if (fell || (over && still)) camera.updateMatrixWorld(true); else placeCamera(dt, false);
       if (victory > 0) {
         // The night is won: the rain lifts and rockets go up from the roofs.
         victory += dt;
@@ -959,6 +1017,10 @@ function setup(kit: Kit): Game {
       line.hide();
       balloons.update(dt, clock, scratch.set(player.at.x, -400, player.at.z), 0, 0);
       airship.update(dt, clock, player, null, 1);
+      if (over) {
+        foes.update(dt, clock, player, foeEvents);
+        drones.update(dt, clock, player, camera.position, droneEvents);
+      }
       sound.update(dt, { wind: 0.12, lit, danger: 0, hum: humNear(), ship: shipNear() * 0.5, peak: false, rain: victory > 0 ? 0.12 : 0.5, pain: 0, playing: false });
       sound.crank(0);
       clearOverlay(kit.hud.canvas);
@@ -977,19 +1039,13 @@ function setup(kit: Kit): Game {
     },
   };
 
-  const s = city.start;
-  player.place(s.x, s.roof + 0.45, s.tiers[s.tiers.length - 1].z0 + 0.3, Math.PI);
-  player.perched = true;
-  camPitch = 0.16;
-  camYaw = -0.12;
-  signal.set(true);
-  placeCamera(0, true);
+  toPerch();
   return game;
 }
 
 export const gameDefinition: GameDefinition = {
   title: 'Nightjar Blackout',
-  tagline: 'Three generators. One signal. Do not touch the street.',
+  tagline: 'Glide and grapple across the rooftops to restore power.',
   briefing: 'Professor Folly has cut the power to Vesper City and strung laughing gas across the skyline. You are the Nightjar. Glide and grapple over the roofs, carry power cells to a generator in each district, then break the airship that guards your Signal.',
   theme: { accent: '#ffb347', ink: '#eef2fb', surface: '#0b111c' },
   actions: { primary: 'Grapple', secondary: 'Throw', jump: 'Glide', dash: 'Strike', use: 'Power' },

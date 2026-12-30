@@ -39,6 +39,8 @@ const SIGHT = 42;
 const LOST = 95;
 
 export class Drones {
+  /** After a lost run: nobody looks for him. */
+  private atEase = false;
   readonly list: Drone[] = [];
   /** How many should be in the air. */
   wanted = 0;
@@ -101,6 +103,13 @@ export class Drones {
     for (const m of this.models) { m.group.visible = false; m.line.visible = false; }
     this.due = 3;
     this.wanted = 0;
+    this.atEase = false;
+  }
+
+  /** The run is lost: they go back to circling, until `clear`. */
+  standDown(): void {
+    this.atEase = true;
+    for (const d of this.list) if (d.alive && d.state !== 'dazed') { d.state = 'roam'; d.timer = 0; }
   }
 
   get hunting(): number {
@@ -145,7 +154,7 @@ export class Drones {
     let lunging = 0;
     for (const d of this.list) { if (d.alive) flying += 1; if (d.alive && (d.state === 'glare' || d.state === 'lunge')) lunging += 1; }
     this.due -= dt;
-    if (flying < this.wanted && this.due <= 0) { this.launch(prey); this.due = 5; }
+    if (!this.atEase && flying < this.wanted && this.due <= 0) { this.launch(prey); this.due = 5; }
 
     this.list.forEach((d, n) => {
       const m = this.models[n];
@@ -155,7 +164,7 @@ export class Drones {
       d.timer -= dt;
       this.to.copy(prey.chest).sub(d.at);
       const far = this.to.length();
-      const sees = far < LOST && this.city.clear(d.at.x, d.at.y, d.at.z, prey.chest.x, prey.chest.y, prey.chest.z);
+      const sees = !this.atEase && far < LOST && this.city.clear(d.at.x, d.at.y, d.at.z, prey.chest.x, prey.chest.y, prey.chest.z);
       let heat = 0;
 
       if (d.state === 'falling') {
@@ -211,7 +220,7 @@ export class Drones {
           // Spent: it hangs there with its lamp out. The moment to hit it.
           d.velocity.multiplyScalar(Math.max(0, 1 - dt * 4));
           d.at.addScaledVector(d.velocity, dt);
-          if (d.timer <= 0) { d.state = 'chase'; d.timer = 2.1 / this.pace; }
+          if (d.timer <= 0) { d.state = this.atEase ? 'roam' : 'chase'; d.timer = 2.1 / this.pace; }
         }
         this.city.resolve(d.at, 1, 0.8);
         d.at.y = Math.max(d.at.y, this.city.ground(d.at.x, d.at.z, d.at.y + 1) + 1.3);

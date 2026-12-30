@@ -25,8 +25,8 @@ export interface OverlayState {
   hurt: number;
   /** 0 to 1: how much laughing gas he has breathed. */
   gas: number;
-  /** The ledge the grapple would take, or null. */
-  ledge: { x: number; y: number; z: number; distance: number } | null;
+  /** The ledge the grapple would take, or null. `ready` is false while the line cannot go out. */
+  ledge: { x: number; y: number; z: number; ready: boolean } | null;
   /** Goons who are looking for him or have found him, and balloons that are after him. */
   alerts: Array<{ x: number; y: number; z: number; level: number }>;
   /** Where the restarting ring goes and how full it is, or null. */
@@ -44,6 +44,13 @@ const view = new THREE.Vector3();
 const forward = new THREE.Vector3();
 const FONT = '600 13px system-ui, -apple-system, Segoe UI, sans-serif';
 const placed: number[] = [];
+/** What the restart ring takes from its centre out: its radius, half its line, and a little air. */
+const RING_ROOM = 24;
+
+/** Held between two limits, or midway where there is no room between them. */
+function within(value: number, low: number, high: number): number {
+  return low > high ? (low + high) / 2 : Math.max(low, Math.min(high, value));
+}
 
 export function clearOverlay(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext('2d');
@@ -117,8 +124,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
     }
   }
   fieldTop = Math.max(fieldTop, top + 24);
-  const fieldLeft = 0;
-  const fieldRight = room.shape === 'upright' ? w : room.clear.r;
+  const fieldLeft = layout.free.left;
+  const fieldRight = room.shape === 'upright' ? layout.free.right : room.clear.r;
   const fieldBottom = Math.max(fieldTop + 60, room.clear.b);
   ctx.font = FONT;
   ctx.textAlign = 'center';
@@ -271,12 +278,14 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   if (state.ledge) {
     const p = project(state.ledge.x, state.ledge.y, state.ledge.z);
     if (p) {
-      const size = 13 + (state.reducedMotion ? 0 : Math.sin(state.time * 5) * 1.5);
+      // Bright means press now. While the line winds in it is small, grey and still.
+      const ready = state.ledge.ready;
+      const size = !ready ? 9 : 13 + (state.reducedMotion ? 0 : Math.sin(state.time * 5) * 1.5);
       ctx.lineWidth = 5;
       ctx.lineCap = 'round';
       for (const pass of [0, 1]) {
-        ctx.strokeStyle = pass === 0 ? 'rgba(6, 10, 18, 0.65)' : 'rgba(150, 226, 255, 0.98)';
-        ctx.lineWidth = pass === 0 ? 5 : 2.4;
+        ctx.strokeStyle = pass === 0 ? 'rgba(6, 10, 18, 0.65)' : ready ? 'rgba(150, 226, 255, 0.98)' : 'rgba(176, 186, 202, 0.6)';
+        ctx.lineWidth = pass === 0 ? 5 : ready ? 2.4 : 1.6;
         ctx.beginPath();
         for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
           ctx.moveTo(p.x + sx * size, p.y + sy * size * 0.4);
@@ -285,10 +294,12 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
         }
         ctx.stroke();
       }
-      ctx.fillStyle = 'rgba(150, 226, 255, 0.98)';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2);
-      ctx.fill();
+      if (ready) {
+        ctx.fillStyle = 'rgba(150, 226, 255, 0.98)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   for (const alert of state.alerts) {
@@ -343,23 +354,24 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   }
   ctx.restore();
 
-  // The ring that fills while a generator is restarted.
+  // The ring that fills while a generator is restarted. He is holding a button for it, so it is always
+  // in view: where the generator is, or as near to that as the kit's free area allows.
   if (state.channel) {
     view.set(state.channel.x, state.channel.y, state.channel.z).applyMatrix4(camera.matrixWorldInverse);
-    const depth = -view.z;
-    if (depth > 0.1) {
-      const sx = w / 2 + (view.x / (depth * tanHalf * camera.aspect)) * (w / 2);
-      const sy = h / 2 - (view.y / (depth * tanHalf)) * (h / 2);
-      ctx.lineWidth = 5;
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(10, 14, 22, 0.6)';
-      ctx.beginPath();
-      ctx.arc(sx, sy, 20, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(255, 190, 110, 0.95)';
-      ctx.beginPath();
-      ctx.arc(sx, sy, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, state.channel.progress));
-      ctx.stroke();
-    }
+    // Behind the camera, the way to turn still tells which side it goes to.
+    const depth = Math.max(0.1, Math.abs(view.z));
+    const free = layout.free;
+    const sx = within(w / 2 + (view.x / (depth * tanHalf * camera.aspect)) * (w / 2), free.left + RING_ROOM, free.right - RING_ROOM);
+    const sy = within(h / 2 - (view.y / (depth * tanHalf)) * (h / 2), Math.min(fieldTop, free.bottom - RING_ROOM * 2) + RING_ROOM, free.bottom - RING_ROOM);
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(10, 14, 22, 0.6)';
+    ctx.beginPath();
+    ctx.arc(sx, sy, 20, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 190, 110, 0.95)';
+    ctx.beginPath();
+    ctx.arc(sx, sy, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, state.channel.progress));
+    ctx.stroke();
   }
 }

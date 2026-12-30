@@ -74,6 +74,8 @@ function striped(geometry: THREE.BufferGeometry, one: number, two: number, wedge
 }
 
 export class Foes {
+  /** After a lost run: nobody looks for him. */
+  private atEase = false;
   readonly list: Foe[] = [];
   /** Scales how hard and how fast they hit: set by the difficulty and by how many districts are lit. */
   pace = 1;
@@ -199,6 +201,7 @@ export class Foes {
   }
 
   clear(): void {
+    this.atEase = false;
     for (const f of this.list) f.used = false;
     for (const m of this.models) m.group.visible = false;
     this.rounds.length = 0;
@@ -384,6 +387,17 @@ export class Foes {
     f.facing += d * Math.min(1, rate);
   }
 
+  /** The run is lost and he is no longer anyone's concern: back to their rounds, until `clear`. */
+  standDown(): void {
+    this.atEase = true;
+    for (const f of this.list) if (f.used) {
+      f.alert = 0;
+      if (f.state === 'patrol' || f.state === 'down') continue;
+      if (f.state !== 'stunned' && f.state !== 'laughing') f.state = 'patrol';
+      this.models[f.id].swing = 0;
+    }
+  }
+
   update(dt: number, time: number, prey: Prey, events: FoeEvents): void {
     let aiming = 0;
     for (const f of this.list) {
@@ -398,7 +412,7 @@ export class Foes {
       const toward = Math.atan2(dx, dz);
       const inRegion = Math.abs(dy) < 2 && prey.at.x > f.region.x0 - 1 && prey.at.x < f.region.x1 + 1 && prey.at.z > f.region.z0 - 1 && prey.at.z < f.region.z1 + 1;
       let sees = false;
-      if (far < 60 && f.state !== 'down') sees = this.city.clear(f.at.x, f.at.y + 1.6, f.at.z, prey.chest.x, prey.chest.y, prey.chest.z);
+      if (far < 60 && f.state !== 'down' && !this.atEase) sees = this.city.clear(f.at.x, f.at.y + 1.6, f.at.z, prey.chest.x, prey.chest.y, prey.chest.z);
 
       const busy = this.attacking;
       if (f.state === 'patrol') {
@@ -472,7 +486,7 @@ export class Foes {
         }
         if (f.timer <= 0) { f.state = 'hunt'; f.timer = (1.7 + Math.random() * 0.8) / this.pace; m.swing = 0; }
       } else if (f.state === 'stunned' || f.state === 'laughing') {
-        if (f.timer <= 0) { f.state = 'hunt'; f.timer = 0.3; }
+        if (f.timer <= 0) { f.state = this.atEase ? 'patrol' : 'hunt'; f.timer = 0.3; }
       } else if (f.state === 'down') {
         if (f.timer <= 0) { f.used = false; m.group.visible = false; continue; }
       }
