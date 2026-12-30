@@ -1,305 +1,335 @@
-// Lamplight: the template's sample game, and the bar a Toki game is held to.
+// Gotham Blackout. The city has gone dark. Cross the roofs, restart the three
+// district generators, and get to the Bat-Signal once it burns again. The street
+// is the end of the run, and so is an empty health bar.
 //
-// A small lamplighter robot rolls through a walled garden at night. Light the
-// six braziers, ring the bell at the centre and hold out while it tolls, then
-// drive off the Hollow that guards the north gate and leave. Shades and
-// stalkers hunt the light the whole way.
-//
-// This file is the rules of the run. The garden is in world.ts, the robot in
-// robot.ts, the hunters in wisps.ts, sound in audio.ts, textures in textures.ts.
-//
-// Like every game at launch it has no items: src/game/items.json is an empty
-// list, nothing here asks kit.owns, and there is no resume() and no preview.
-// examples/items shows the same game after an items update.
+// This file is the rules of the run and the camera. The plan of the city is in
+// city.ts and what is seen of it in skyline.ts; the Batman is hero.ts (his look)
+// and player.ts (his movement); foes.ts, balloons.ts and gear.ts hold the goons,
+// the laughing gas, and the generators, batarangs and signal.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
+import type { Action, Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { createSound } from './audio';
+import { Balloons, CLOUD_RADIUS, type Balloon } from './balloons';
+import { City, DISTRICTS, STREET } from './city';
+import { Foes, type Foe, type FoeEvents } from './foes';
+import { Batarangs, buildGenerators, buildSignal, Line, THROW_RANGE, type BatarangEvents } from './gear';
+import { buildHero } from './hero';
 import { clearOverlay, drawOverlay, type Marker } from './overlay';
 import { Particles } from './particles';
-import { buildRobot, reflections } from './robot';
-import { Wisps, type WispEvents } from './wisps';
-import { glowTexture } from './textures';
-import { buildWorld, HALF, START } from './world';
+import { GLIDE, GRAPPLE_RANGE, Player, RUN, type PlayerEvents } from './player';
+import { buildSkyline, reflections } from './skyline';
 
-type Stage = 'kindle' | 'bell' | 'toll' | 'hollow' | 'leave' | 'endless';
+type Cause = 'thug' | 'gunner' | 'gas' | 'fall';
 
-const RADIUS = 0.45;
-const SPEED = 5;
-const DASH_SPEED = 17;
-const DASH_TIME = 0.2;
-const DASH_RECHARGE = 3.2;
-const PULSE_COST = 0.5;
-const PULSE_RATE = 0.15;
-const LIGHT_SECONDS = 2;
-const BELL_SECONDS = 2;
-const TOLLS = 6;
-const TOLL_GAP = 7;
-const BURN_SECONDS = 55;
+const RESTART_SECONDS = 6;
+const MAX_BATARANGS = 3;
+const BATARANG_SECONDS = 3.5;
+/** Standing on one roof this long brings the goons to it. */
+const LINGER_SECONDS = 24;
+const FALL_MARK = 16;
 
-const WHITE = new THREE.Color(0xffffff);
+const KEYS: Record<Action, [string, string, string]> = {
+  primary: ['Left click', 'RT', 'Grapple'],
+  secondary: ['Right click', 'LT', 'Batarang'],
+  jump: ['Space', 'A', 'Glide'],
+  dash: ['Shift', 'B', 'Strike'],
+  use: ['E', 'X', 'Restart'],
+};
+
+function clockText(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+}
 
 function setup(kit: Kit): Game {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 700);
-  kit.renderer.toneMappingExposure = 1.05;
-  // One environment for the whole scene: stone, iron and bronze reflect the same night sky the robot does.
-  // Kept low, so the moon and the fires still do the lighting.
+  const camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.12, 900);
+  camera.rotation.order = 'YXZ';
+  kit.renderer.toneMappingExposure = 1.25;
+  // One sky for every surface to reflect. Kept low: the moon, the torches and the windows do the lighting.
   scene.environment = reflections(kit);
-  scene.environmentIntensity = 0.3;
+  scene.environmentIntensity = 0.5;
 
-  const world = buildWorld(kit, scene);
+  const city = new City();
+  const skyline = buildSkyline(kit, scene, city);
   const particles = new Particles(kit.quality === 'low' ? 700 : 1800);
   scene.add(particles.points);
-  const wisps = new Wisps(scene, particles, world.hollowLight, 44);
+  const hero = buildHero(kit);
+  scene.add(hero.group);
+  const generators = buildGenerators(kit, scene, city);
+  const signal = buildSignal(kit, scene, city);
+  const foes = new Foes(kit, scene, city, particles);
+  const balloons = new Balloons(kit, scene, city, particles);
+  const batarangs = new Batarangs(kit, scene, city, particles);
+  const line = new Line(scene);
   const sound = createSound(kit);
-  const total = world.braziers.length;
 
-  const robot = buildRobot(kit);
-  scene.add(robot.group);
-  world.lanternLight.color.copy(robot.flameColor).lerp(WHITE, 0.4);
-
-  // The pulse: a ring of light that runs out along the ground.
-  const ringMaterial = new THREE.MeshBasicMaterial({ color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.93, 1, 96).rotateX(-Math.PI / 2), ringMaterial);
-  ring.position.y = 0.1;
-  ring.visible = false;
-  scene.add(ring);
-  const waveMaterial = new THREE.MeshBasicMaterial({ map: glowTexture(kit), color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
-  const wave = new THREE.Mesh(new THREE.CircleGeometry(1, 48).rotateX(-Math.PI / 2), waveMaterial);
-  wave.visible = false;
-  scene.add(wave);
-  let ringAge = 1;
-  let ringReach = 6;
-
-  // ---- the run -------------------------------------------------------------
-  const player = new THREE.Vector3(START.x, 0, START.z);
-  const velocity = new THREE.Vector3();
-  const dashDirection = new THREE.Vector3();
-  const focus = new THREE.Vector3(START.x, 1.5, START.z);
-  const lanternAt = new THREE.Vector3();
-  const scratch = new THREE.Vector3();
-  const viewSize = new THREE.Vector2();
-  let facing = Math.PI;
+  // ---- the run -------------------------------------------------------------------
   let camYaw = 0;
-  let camPitch = 0.26;
+  let camPitch = -0.12;
+  let camReach = 6;
   let shake = 0;
+  const focus = new THREE.Vector3();
+  const look = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const scratch = new THREE.Vector3();
+  const handAt = new THREE.Vector3();
+  const viewSize = new THREE.Vector2();
 
-  let stage: Stage = 'kindle';
-  let endless = false;
-  let pace = 1;
-  let damage = 0.25;
   let time = 0;
   let clock = 0;
   let score = 0;
   let progress = 0;
   let health = 1;
+  let hard = false;
+  let over = false;
+  let fell = false;
+  let started = false;
   let invulnerable = 0;
   let hurtFlash = 0;
-  let energy = 1;
-  let flash = 0;
-  const maxDash = 2;
-  let dashCharges = 2;
-  let dashTimer = 0;
-  let dashRefill = 0;
-  const pulseRange = 6;
+  let gas = 0;
   let lit = 0;
-  let channel = 0;
-  let channelTarget = -2; // -2 nothing, -1 the bell, 0 and up a brazier
-  let promptFor = -2;
-  let spawnIn = 5;
-  let tollsDone = 0;
-  let tollIn = 0;
-  let hollowWounds = 0;
-  let over = false;
-  let started = false;
-  let lastSpeed = 0;
-  let lanternDim = 1;
-  const burn: number[] = world.braziers.map(() => 0);
+  let restart = 0;
+  let restartAt = -1;
+  /** The generator the progress in `restart` belongs to. */
+  let restartOf = -1;
+  /** Each engine rouses the building once. */
+  const roused = new Set<number>();
+  let prompted = -1;
+  let charges = MAX_BATARANGS;
+  let refill = 0;
+  let linger = 0;
+  let lingerRoof = -1;
+  let lingerCalls = 0;
+  let warned = false;
+  let fallWarned = 0;
+  let hitStop = 0;
+  let downed = 0;
+  let popped = 0;
+  let silent = 0;
+  let lastCause: Cause = 'thug';
+  let laughIn = 20;
+  let lesson = 0;
+  let lessonAt = 0;
 
-  const useWord = (input: InputState): string => (input.device === 'touch' ? 'Hold Light' : input.device === 'gamepad' ? 'Hold X' : 'Hold E');
-  const bestSlot = (): string => (endless ? 'bestEndless' : pace > 1 ? 'bestHard' : 'best');
+  const key = (input: InputState, action: Action): string => KEYS[action][input.device === 'touch' ? 2 : input.device === 'gamepad' ? 1 : 0];
+  const shakeBy = (amount: number) => { if (!kit.reducedMotion) shake = Math.max(shake, amount); };
+  const earn = (points: number) => { score += Math.round(points * (hard ? 1.5 : 1)); };
+  const nearness = (x: number, y: number, z: number, reach: number): number => Math.max(0, 1 - Math.hypot(x - camera.position.x, y - camera.position.y, z - camera.position.z) / reach);
 
-  const events: WispEvents = {
-    hurt(amount, fromX, fromZ) {
-      if (over || invulnerable > 0) return false;
-      health = Math.max(0, health - amount);
-      invulnerable = 1.2;
-      hurtFlash = 1;
-      channel = 0;
-      const d = Math.hypot(player.x - fromX, player.z - fromZ) || 1;
-      velocity.x += ((player.x - fromX) / d) * 7;
-      velocity.z += ((player.z - fromZ) / d) * 7;
-      if (!kit.reducedMotion) shake = Math.max(shake, 0.35);
-      particles.burst(player.x, 1, player.z, 14, 4, 0.5, 0.35, 2, 0.5, 0.3);
-      return true;
+  const playerEvents: PlayerEvents = {
+    jump() { sound.play('jump'); },
+    glide(open) { sound.play(open ? 'cape' : 'fold'); if (open && lesson === 1) { lesson = 2; lessonAt = time + 2.2; } },
+    land(speed) {
+      const p = player.at;
+      if (speed > 24) { sound.play('heavy'); shakeBy(0.3); } else sound.play('land', 0.3 + speed / 30);
+      if (speed > 9) particles.burst(p.x, p.y + 0.1, p.z, Math.min(26, Math.round(speed)), 3.4, 0.7, 0.45, 0.13, 0.14, 0.17);
     },
-    sound(name) { sound.play(name); },
-    shake(amount) { if (!kit.reducedMotion) shake = Math.max(shake, amount); },
-    summon(x, z) {
-      for (let i = 0; i < 2; i += 1) wisps.spawn('shade', x + (Math.random() - 0.5) * 6, z + (Math.random() - 0.5) * 6);
-    },
-    hollowFell() {
-      stage = 'leave';
-      score += Math.round(600 * pace);
-      world.setGate(true);
-      sound.play('gate');
-      sound.play('ignite');
-      kit.hud.say('The Hollow is gone and the gate is opening. Leave the garden.', 6);
-    },
+    fire() { sound.play('fire'); },
+    latch() { sound.play('latch'); particles.burst(player.hook.x, player.hook.y, player.hook.z, 12, 5, 0.35, 0.12, 2.6, 2, 1, -10); if (lesson === 2) { lesson = 3; lessonAt = time + 5; } },
+    boost() { sound.play('boost'); },
+    noLedge() { sound.play('empty'); },
+    strike() { sound.play('strike'); },
+  };
+  const player = new Player(city, playerEvents);
+
+  const hurt = (amount: number, fromX: number, fromZ: number, cause: Cause) => {
+    if (over || invulnerable > 0 || player.mode === 'strike') return;
+    health = Math.max(0, health - amount * (hard ? 1.35 : 1));
+    lastCause = cause;
+    invulnerable = 0.7;
+    hurtFlash = 1;
+    shakeBy(0.4);
+    sound.play('hurt');
+    const d = Math.hypot(player.at.x - fromX, player.at.z - fromZ) || 1;
+    // A blow on a roof shoves him; it never throws him off one by itself.
+    const shove = cause === 'gunner' ? 1.5 : 5;
+    player.knock(((player.at.x - fromX) / d) * shove, cause === 'gas' ? 3 : 0, ((player.at.z - fromZ) / d) * shove);
+    particles.burst(player.at.x, player.at.y + 1.2, player.at.z, 12, 4, 0.4, 0.2, 2, 0.4, 0.2);
+    restart = Math.max(0, restart - 0.6);
   };
 
-  const pulseAt = (x: number, z: number, reach: number) => {
-    ring.position.set(x, 0.1, z);
-    ring.visible = true;
-    wave.position.set(x, 0.14, z);
-    wave.visible = true;
-    ringAge = 0;
-    ringReach = reach;
-    particles.burst(x, 1.1, z, 40, reach * 1.6, 0.6, 0.4, robot.flameColor.r * 2, robot.flameColor.g * 2, robot.flameColor.b * 2, 0.5);
-    const hit = wisps.pulse(x, z, reach, events);
-    score += Math.round((hit.shades * 25 + hit.stalkers * 60 + (hit.hollow ? 100 : 0)) * pace);
-    energy = Math.min(1, energy + (hit.shades + hit.stalkers) * 0.06);
-    if (hit.hollow) hollowWounds += 1;
+  const foeEvents: FoeEvents = {
+    hurt,
+    spotted(foe: Foe) { sound.play('spotted'); if (foe.kind === 'gunner' && time > 5) kit.hud.say('A gunner has you. Move when the red line stops.', 2.6); },
+    swing() { sound.play('swing'); },
+    shot(foe: Foe) { sound.play('shot', 0.25 + nearness(foe.at.x, foe.at.y, foe.at.z, 60)); },
   };
 
-  const light = (index: number) => {
-    const b = world.braziers[index];
-    b.lit = true;
-    burn[index] = BURN_SECONDS;
-    lit = world.braziers.filter((x) => x.lit).length;
-    health = Math.min(1, health + damage);
-    energy = 1;
-    dashCharges = maxDash;
-    score += Math.round(150 * pace);
-    sound.play('ignite');
-    particles.burst(b.x, 2.2, b.z, 80, 7, 1.6, 0.2, 2.4, 1.1, 0.3, 2.5);
-    wisps.clearNear(b.x, b.z, 9);
-    if (!kit.reducedMotion) flash = Math.max(flash, 0.6);
-    if (endless) { kit.hud.say('Burning again. It will not last.', 3); return; }
-    const left = total - lit;
-    if (left === 0) {
-      stage = 'bell';
-      kit.hud.say('All six burn. Now ring the bell at the centre of the garden.', 6);
-    } else if (lit === 2) {
-      kit.hud.say(`Brazier lit. ${left} to go. Something faster is circling now.`, 5);
+  const land = (foe: Foe, fromX: number, fromZ: number) => {
+    const result = foes.hit(foe, fromX, fromZ);
+    particles.burst(foe.at.x, foe.at.y + 1.3, foe.at.z, 14, 6, 0.35, 0.22, 2.4, 1.9, 1.1);
+    shakeBy(result === 'hurt' ? 0.14 : 0.24);
+    hitStop = kit.reducedMotion ? 0 : result === 'hurt' ? 0.04 : 0.08;
+    sound.play(result === 'hurt' ? 'hit' : 'down');
+    if (result === 'hurt') return;
+    downed += 1;
+    if (result === 'silent') { silent += 1; earn(120); kit.hud.say('Silent takedown', 1.4); } else earn(downed <= 40 ? 60 : 5);
+  };
+
+  const burst = (balloon: Balloon) => {
+    balloons.pop(balloon);
+    sound.play('pop', 0.35 + nearness(balloon.at.x, balloon.at.y, balloon.at.z, 50));
+    const caught = foes.gas(balloon.at.x, balloon.at.y, balloon.at.z, CLOUD_RADIUS + 1.5);
+    if (caught > 0) { earn(caught * 40); sound.play('laugh', 0.6); kit.hud.say(caught > 1 ? 'They breathed it in. Take them now.' : 'He breathed it in. Take him now.', 2.4); }
+  };
+
+  const batarangEvents: BatarangEvents = {
+    foe(foe) {
+      sound.play('hit');
+      particles.burst(foe.at.x, foe.at.y + 1.4, foe.at.z, 8, 4, 0.3, 0.16, 1.4, 1.8, 2.4);
+      const knocked = foe.state !== 'down' && (foe.hp <= 1 && foe.state !== 'patrol' && foe.kind === 'thug');
+      if (knocked) land(foe, player.at.x, player.at.z); else foes.stun(foe, 3.2);
+    },
+    balloon(balloon) { popped += 1; earn(25); burst(balloon); },
+    wall(x, y, z) { sound.play('clink'); particles.burst(x, y, z, 6, 4, 0.25, 0.1, 2.4, 1.9, 1); },
+  };
+
+  const lightDistrict = (n: number) => {
+    const g = generators[n];
+    g.on = true;
+    lit += 1;
+    restart = 0;
+    skyline.light(n);
+    health = Math.min(1, health + 0.35);
+    charges = MAX_BATARANGS;
+    earn(600 + Math.max(0, 240 - time * 0.5));
+    foes.pace = (hard ? 1.15 : 1) + lit * 0.1;
+    particles.burst(g.x, g.y + 2.5, g.z, 70, 10, 1.3, 0.22, 3, 2.2, 1, -9);
+    shakeBy(0.3);
+    sound.play('power');
+    sound.play('district');
+    if (lit === generators.length) {
+      signal.set(true);
+      sound.play('signal');
+      foes.garrison(city.signal, hard ? 3 : 2, 2);
+      kit.hud.say('All three districts are lit, and the Bat-Signal burns over police headquarters. Get to it.', 6);
     } else {
-      kit.hud.say(`Brazier lit. ${left} to go.`, 3.5);
+      kit.hud.say(`${DISTRICTS[n].name} is lit. The Joker is cutting balloons loose.`, 5);
+      laughIn = 1.6;
     }
   };
 
-  const spawn = () => {
-    let interval = 9;
-    let most = 3;
-    let stalkers = 0;
-    if (stage === 'kindle') {
-      interval = 9 - (lit / total) * 5.5;
-      most = 2 + lit;
-      stalkers = lit >= 2 ? 0.2 + lit * 0.08 : 0;
-    } else if (stage === 'bell') { interval = 4; most = 8; stalkers = 0.4; }
-    else if (stage === 'toll') { interval = 1.7; most = 12; stalkers = 0.3; }
-    else if (stage === 'hollow') { interval = 6; most = 5; stalkers = 0.35; }
-    else if (stage === 'endless') { interval = Math.max(1.6, 8 - time / 40); most = Math.min(14, 3 + time / 25); stalkers = Math.min(0.5, time / 200); }
-    else return;
-    spawnIn = interval / pace;
-    if (wisps.alive >= most) return;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 22 + Math.random() * 6;
-      const x = Math.max(-HALF + 2, Math.min(HALF - 2, player.x + Math.cos(a) * r));
-      const z = Math.max(-HALF + 2, Math.min(HALF - 2, player.z + Math.sin(a) * r));
-      if (Math.hypot(x - player.x, z - player.z) < 14) continue;
-      wisps.spawn(Math.random() < stalkers ? 'stalker' : 'shade', x, z);
-      return;
+  const finish = (won: boolean) => {
+    if (over) return;
+    over = true;
+    sound.crank(0);
+    line.hide();
+    if (won) {
+      progress = 1;
+      earn(1000 + health * 500 + Math.max(0, 420 - time) * 4);
+      sound.play('win');
+    } else {
+      sound.play('lose');
     }
-  };
-
-  const placeCamera = (dt: number, snap: boolean) => {
-    scratch.set(player.x, 1.5, player.z);
-    if (snap) focus.copy(scratch); else focus.lerp(scratch, 1 - Math.exp(-dt * 10));
-    const distance = 7.2;
-    const flat = Math.cos(camPitch) * distance;
-    camera.position.set(focus.x + Math.sin(camYaw) * flat, focus.y + Math.sin(camPitch) * distance, focus.z + Math.cos(camYaw) * flat);
-    const edge = HALF - 0.9;
-    camera.position.x = Math.max(-edge, Math.min(edge, camera.position.x));
-    camera.position.z = Math.min(edge, camera.position.z);
-    if (Math.abs(camera.position.x) > 3.2 || world.gateOpen < 0.5) camera.position.z = Math.max(-edge, camera.position.z);
-    if (shake > 0.001) {
-      camera.position.x += (Math.random() - 0.5) * shake;
-      camera.position.y += (Math.random() - 0.5) * shake;
-      shake *= Math.max(0, 1 - dt * 7);
-    }
-    camera.lookAt(focus.x, focus.y + 1.0, focus.z);
-  };
-
-  const ambient = (dt: number) => {
-    world.braziers.forEach((b) => {
-      if (Math.hypot(b.x - camera.position.x, b.z - camera.position.z) > 60) return;
-      const rate = b.glow > 0.3 ? 16 : 0.7;
-      if (Math.random() < dt * rate) {
-        particles.emit({
-          x: b.x + (Math.random() - 0.5) * 0.8, y: 1.9, z: b.z + (Math.random() - 0.5) * 0.8,
-          vx: (Math.random() - 0.5) * 0.8, vy: 1 + Math.random() * 1.6, vz: (Math.random() - 0.5) * 0.8,
-          life: 1.4 + Math.random() * 1.6, size: 0.09 + Math.random() * 0.05, r: 2.4, g: 0.9 + Math.random() * 0.5, b: 0.2, lift: 0.8, drag: 0.3,
-        });
-      }
+    const why: Record<Cause, string> = {
+      thug: 'The goons beat you down on the rooftops.',
+      gunner: 'You stayed in a gunner\'s line too long.',
+      gas: 'One lungful of laughing gas too many.',
+      fall: 'You hit the street. Gotham stays in the dark.',
+    };
+    kit.end({
+      won,
+      title: won ? 'Gotham has its lights back' : lit > 0 ? `Lost with ${lit} of 3 districts lit` : 'The blackout holds',
+      reason: won ? 'Three districts lit, and you answered the signal.' : why[lastCause],
+      results: [
+        { label: 'Time', value: clockText(time) },
+        { label: 'Districts lit', value: `${lit} of 3` },
+        { label: 'Goons down', value: silent > 0 ? `${downed} (${silent} silent)` : String(downed) },
+        { label: 'Balloons popped', value: String(popped) },
+      ],
     });
-    if (Math.random() < dt * 9) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 2 + Math.random() * 12;
-      particles.emit({ x: player.x + Math.cos(a) * r, y: 0.3 + Math.random() * 3, z: player.z + Math.sin(a) * r, vx: 0.3, vy: 0.05, vz: 0.1, life: 4, size: 0.09, r: 0.3, g: 0.36, b: 0.5 });
-    }
-    if (Math.random() < dt * 5) {
-      particles.emit({
-        x: lanternAt.x + (Math.random() - 0.5) * 0.2, y: lanternAt.y, z: lanternAt.z + (Math.random() - 0.5) * 0.2,
-        vx: 0, vy: 0.5, vz: 0, life: 1.2, size: 0.1, r: robot.flameColor.r * 1.6, g: robot.flameColor.g * 1.6, b: robot.flameColor.b * 1.6, lift: 0.4,
-      });
-    }
   };
 
-  /** Everything that moves whether or not a run is being played. */
-  const animate = (dt: number, speed: number, channeling: boolean) => {
-    clock += dt;
-    robot.group.position.set(player.x, 0, player.z);
-    robot.group.rotation.y = facing;
-    robot.update(dt, { time: clock, speed, surge: ((speed - lastSpeed) / Math.max(dt, 0.001)) * 0.05, dashing: dashTimer > 0, channeling, hurt: hurtFlash });
-    lastSpeed = speed;
-    robot.group.updateMatrixWorld(true);
-    robot.lantern.getWorldPosition(lanternAt);
-    // The light sits a little ahead of the lantern, clear of the crook, so nothing next to it burns out white.
-    world.lanternLight.position.set(lanternAt.x + Math.sin(facing) * 0.4, lanternAt.y + 0.12, lanternAt.z + Math.cos(facing) * 0.4);
-    flash = Math.max(0, flash - dt * 2.4);
-    const flicker = 0.92 + Math.sin(clock * 13) * 0.04 + Math.sin(clock * 29) * 0.04;
-    // The lantern gutters when the robot has fallen.
-    const fallen = over && health <= 0;
-    lanternDim += ((fallen ? 0.12 : 1) - lanternDim) * Math.min(1, dt * 3);
-    world.lanternLight.intensity = (58 + flash * 220) * flicker * lanternDim;
-    robot.group.visible = !(invulnerable > 0 && !over && !kit.reducedMotion && Math.floor(clock * 14) % 2 === 0 && dashTimer <= 0);
-    if (ringAge < 1) {
-      ringAge = Math.min(1, ringAge + dt * 2.6);
-      const eased = 1 - Math.pow(1 - ringAge, 3);
-      ring.scale.setScalar(0.4 + eased * (ringReach - 0.4));
-      ringMaterial.opacity = (1 - ringAge) * 0.9;
-      wave.scale.setScalar(0.6 + eased * ringReach * 1.25);
-      waveMaterial.opacity = (1 - ringAge) * (kit.reducedMotion ? 0.15 : 0.3);
-      if (ringAge >= 1) { ring.visible = false; wave.visible = false; }
+  // ---- the camera ------------------------------------------------------------------
+  const aimLook = () => {
+    const c = Math.cos(camPitch);
+    look.set(-Math.sin(camYaw) * c, Math.sin(camPitch), -Math.cos(camYaw) * c);
+    right.set(Math.cos(camYaw), 0, -Math.sin(camYaw));
+  };
+  const placeCamera = (dt: number, snap: boolean) => {
+    aimLook();
+    const flying = player.mode === 'glide' || player.mode === 'reel';
+    scratch.set(player.at.x, player.at.y + 1.6, player.at.z);
+    if (snap) focus.copy(scratch); else {
+      const e = 1 - Math.exp(-dt * (flying ? 16 : 13));
+      focus.x += (scratch.x - focus.x) * Math.min(1, e * 1.4);
+      focus.z += (scratch.z - focus.z) * Math.min(1, e * 1.4);
+      focus.y += (scratch.y - focus.y) * e;
     }
-    ambient(dt);
-    world.update(dt, clock, focus, camera);
+    const wantReach = player.mode === 'glide' ? 8.2 : player.mode === 'reel' ? 7.4 : 5.6;
+    camReach += (wantReach - camReach) * (snap ? 1 : 1 - Math.exp(-dt * 4));
+    // An upright phone sees a narrow slice: stand further back and keep him nearer the middle.
+    const narrow = Math.max(0, 1 - camera.aspect);
+    // On the title he and the signal stand to the right of the menu.
+    const side = !started ? (narrow > 0 ? 0 : -2.3) : player.mode === 'glide' ? 0 : 0.75 * (1 - narrow);
+    const back = camReach * (1 + narrow * 0.5);
+    scratch.set(-look.x * back + right.x * side, -look.y * back + 0.45, -look.z * back + right.z * side);
+    const far = scratch.length();
+    scratch.multiplyScalar(1 / far);
+    const reach = Math.max(0.7, city.rayAll(focus, scratch, far, 0.28));
+    camera.position.copy(focus).addScaledVector(scratch, reach);
+    hero.group.visible = reach > 1.25;
+    const floor = city.ground(camera.position.x, camera.position.z, camera.position.y + 0.4) + 0.35;
+    if (camera.position.y < floor) camera.position.y = floor;
+    let roll = player.mode === 'glide' && !kit.reducedMotion ? -player.bank * 0.09 : 0;
+    let yaw = camYaw;
+    let pitch = camPitch;
+    if (gas > 0 && !kit.reducedMotion) {
+      const g = Math.min(1, gas / 1.5);
+      roll += Math.sin(clock * 2.3) * 0.07 * g;
+      pitch += Math.sin(clock * 1.7) * 0.018 * g;
+    }
+    if (shake > 0.002) {
+      yaw += (Math.random() - 0.5) * shake * 0.06;
+      pitch += (Math.random() - 0.5) * shake * 0.06;
+      camera.position.y += (Math.random() - 0.5) * shake * 0.25;
+      shake *= Math.max(0, 1 - dt * 6.5);
+    }
+    camera.rotation.set(pitch, yaw, roll);
+    const rush = kit.reducedMotion ? 0 : Math.min(13, Math.max(0, player.velocity.length() - 11) * 0.62);
+    const fov = 62 + rush;
+    if (Math.abs(fov - camera.fov) > 0.05) { camera.fov += (fov - camera.fov) * Math.min(1, dt * 5 + (snap ? 1 : 0)); camera.updateProjectionMatrix(); }
+    camera.updateMatrixWorld(true);
+  };
+
+  /** What moves whether or not a run is being played. */
+  const animate = (dt: number, working: number) => {
+    clock += dt;
+    hero.group.position.copy(player.at);
+    hero.group.rotation.y = player.facing;
+    hero.update(dt, {
+      time: clock, mode: player.mode, speed: player.speed, rise: player.velocity.y, bank: player.bank, pitch: player.pitch,
+      working, throwing: player.throwing, crouch: player.crouch, perched: player.perched,
+    });
+    skyline.update(dt, clock, focus);
+    for (const g of generators) g.update(dt, clock, g.district === restartAt ? working * (0.3 + restart / RESTART_SECONDS) : 0, kit.reducedMotion, Math.hypot(g.x - camera.position.x, g.z - camera.position.z));
+    signal.update(dt, clock);
+    // Smoke from the running generators, and paper and ash on the wind.
+    for (const g of generators) {
+      if (g.on && Math.random() < dt * 9 && Math.hypot(g.x - camera.position.x, g.z - camera.position.z) < 140) {
+        particles.emit({ x: g.x + 1.2, y: g.y + 4.6, z: g.z, vx: 0.8, vy: 1.6, vz: 0.4, life: 2.6, size: 1.6, r: 0.03, g: 0.028, b: 0.026, lift: 0.3, drag: 0.3 });
+      }
+    }
+    if (Math.random() < dt * 14) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 3 + Math.random() * 16;
+      particles.emit({ x: camera.position.x + Math.cos(a) * r, y: camera.position.y - 4 + Math.random() * 9, z: camera.position.z + Math.sin(a) * r, vx: 1.6, vy: -0.3, vz: 0.7, life: 4, size: 0.07, r: 0.26, g: 0.32, b: 0.42 });
+    }
     kit.renderer.getDrawingBufferSize(viewSize);
     particles.update(dt, viewSize.y, camera.fov);
   };
 
-  const nearestFire = (): number => {
+  const humNear = (): number => {
     let best = 0;
-    for (const b of world.braziers) if (b.glow > 0.2) best = Math.max(best, b.glow * Math.max(0, 1 - Math.hypot(b.x - player.x, b.z - player.z) / 26));
+    for (const g of generators) if (g.on) best = Math.max(best, nearness(g.x, g.y, g.z, 40));
     return best;
   };
 
-  // ---- drawing, with a soft glow on everything bright ----------------------
+  // ---- drawing, with a soft glow on everything bright ---------------------------------
   let composer: EffectComposer | null = null;
   const sized = new THREE.Vector2();
   let composedAt = '';
@@ -310,290 +340,263 @@ function setup(kit: Kit): Game {
       const target = new THREE.WebGLRenderTarget(sized.x, sized.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 });
       composer = new EffectComposer(renderer, target);
       composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.5, 0.7, 1.0));
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.42, 0.6, 0.95));
       composer.addPass(new OutputPass());
     }
-    const key = `${sized.x}x${sized.y}`;
-    if (key !== composedAt) { composedAt = key; composer.setSize(sized.x, sized.y); }
+    const size = `${sized.x}x${sized.y}`;
+    if (size !== composedAt) { composedAt = size; composer.setSize(sized.x, sized.y); }
     composer.render();
   };
+
+  /** A few lines of help, each when it is first of use. */
+  const teach = (input: InputState) => {
+    if (time < lessonAt) return;
+    if (lesson === 0) {
+      lesson = 1;
+      kit.hud.say(`${key(input, 'jump')} to leap, and again in the air to open the cape. Follow a red flare to a generator.`, 7);
+    } else if (lesson === 2 && player.aimed) {
+      lessonAt = time + 12;
+      kit.hud.say(`${key(input, 'primary')} to grapple to the bracketed ledge.`, 4);
+    } else if (lesson === 3) {
+      lesson = 4;
+      lessonAt = time + 14;
+      kit.hud.say(`Forward dives, back climbs. ${key(input, 'secondary')} throws a batarang at balloons and goons.`, 6);
+    }
+  };
+
+  const markers: Marker[] = [];
+  const alerts: Array<{ x: number; y: number; z: number; level: number }> = [];
 
   const game: Game = {
     scene,
     camera,
     render,
     start(options: RunOptions) {
-      ringMaterial.color.copy(robot.flameColor);
-      waveMaterial.color.copy(robot.flameColor);
-      endless = options.mode === 'endless';
-      const hard = options.difficulty === 'hard';
-      pace = hard ? 1.2 : 1;
-      damage = hard ? 0.34 : 0.25;
-      stage = endless ? 'endless' : 'kindle';
-      player.set(START.x, 0, START.z);
-      velocity.set(0, 0, 0);
-      facing = Math.PI;
-      camYaw = 0;
-      camPitch = 0.26;
-      time = 0; score = 0; progress = 0; health = 1; invulnerable = 0; hurtFlash = 0; energy = 1; flash = 0;
-      dashCharges = maxDash; dashTimer = 0; dashRefill = 0;
-      lit = 0; channel = 0; channelTarget = -2; promptFor = -2; spawnIn = 5; tollsDone = 0; tollIn = 0; hollowWounds = 0;
-      over = false;
-      started = true;
-      burn.fill(0);
-      world.reset();
-      wisps.clearAll();
-      if (!endless) for (const b of world.braziers) wisps.guard(b.x, b.z, hard ? 4 : 3);
+      hard = options.difficulty === 'dark';
+      const s = city.start;
+      player.place(s.x, s.roof, s.z + 5, Math.PI);
+      camYaw = 0; camPitch = -0.12; camReach = 5.6; shake = 0;
+      time = 0; score = 0; progress = 0; health = 1; over = false; fell = false; started = true;
+      invulnerable = 0; hurtFlash = 0; gas = 0; lit = 0; restart = 0; restartAt = -1; restartOf = -1; roused.clear(); prompted = -1;
+      charges = MAX_BATARANGS; refill = 0; linger = 0; lingerRoof = -1; lingerCalls = 0; warned = false; fallWarned = 0; hitStop = 0;
+      downed = 0; popped = 0; silent = 0; lastCause = 'thug'; laughIn = 24; lesson = 0; lessonAt = 0.4;
+      skyline.reset();
+      signal.set(false);
+      for (const g of generators) g.on = false;
+      foes.clear();
+      foes.pace = hard ? 1.15 : 1;
+      balloons.reset();
+      batarangs.clear();
       particles.clear();
-      ring.visible = false;
-      wave.visible = false;
-      sound.channel(0);
+      line.hide();
+      sound.crank(0);
+      foes.garrison(city.generators[0], hard ? 3 : 2, 0);
+      foes.garrison(city.generators[1], hard ? 3 : 2, 1);
+      foes.garrison(city.generators[2], hard ? 3 : 2, 1);
+      // A few roofs along the way have a man on them, different ones each night.
+      const roofs = city.buildings.filter((b) => b.role === 'plain' && Math.abs(b.i - 4) <= 3 && b.j > 0 && b.j < 7);
+      for (let n = 0; n < (hard ? 9 : 7) && roofs.length > 0; n += 1) {
+        const b = roofs.splice(Math.floor(Math.random() * roofs.length), 1)[0];
+        foes.garrison(b, n % 3 === 0 ? 0 : 1, n % 3 === 0 ? 1 : 0);
+      }
       placeCamera(0, true);
-      const best = Number(kit.store.get(bestSlot())) || 0;
-      kit.hud.say(endless
-        ? 'Braziers burn out in this mode. Keep as many alight as you can.'
-        : `The garden has gone dark. Light the six braziers.${best > 0 ? ` Best so far: ${best}.` : ''}`, 6);
     },
     update(dt: number, input: InputState) {
+      if (over) return;
       time += dt;
       invulnerable = Math.max(0, invulnerable - dt);
-      hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
-      energy = Math.min(1, energy + (PULSE_RATE * dt) / (pace > 1 ? 1.15 : 1));
+      hurtFlash = Math.max(0, hurtFlash - dt * 2.4);
+      gas = Math.max(0, gas - dt);
+      // A blow that lands holds the picture for a moment.
+      const step = hitStop > 0 ? dt * 0.12 : dt;
+      hitStop = Math.max(0, hitStop - dt);
 
-      // Look and move.
-      camYaw -= input.look.x;
-      camPitch = Math.max(0.06, Math.min(1.25, camPitch - input.look.y));
-      let wantX = -Math.sin(camYaw) * input.move.y + Math.cos(camYaw) * input.move.x;
-      let wantZ = -Math.cos(camYaw) * input.move.y - Math.sin(camYaw) * input.move.x;
-      const want = Math.hypot(wantX, wantZ);
+      // ---- looking ---------------------------------------------------------------------
+      // A mouse being captured can report one great leap: the first moments and any single wild step are held back.
+      const calm = time < 0.25 ? 0 : 0.5;
+      camYaw -= Math.max(-calm, Math.min(calm, input.look.x));
+      camPitch = Math.max(-1.25, Math.min(1.0, camPitch + Math.max(-calm, Math.min(calm, input.look.y))));
+      if (player.mode === 'glide') camYaw -= input.move.x * 1.75 * dt;
+      else if (input.device === 'touch') camYaw -= input.move.x * 0.9 * dt;
+      aimLook();
+      const touch = input.device !== 'keyboard';
+      player.aimed = player.mode !== 'reel' && city.ledge(camera.position, look, player.chest, GRAPPLE_RANGE, touch ? 0.55 : 0.4, player.ledge);
 
-      // What can be lit from here.
-      let target = -2;
-      if (stage === 'kindle' || stage === 'endless') {
-        let nearest = 3.1;
-        for (let i = 0; i < world.braziers.length; i += 1) {
-          const b = world.braziers[i];
-          const d = Math.hypot(b.x - player.x, b.z - player.z);
-          if (!b.lit && d < nearest) { nearest = d; target = i; }
+      // ---- the generator under his hands --------------------------------------------------
+      let near = -1;
+      if (player.grounded) for (const g of generators) if (!g.on && Math.abs(player.at.y - g.y) < 1.2 && Math.hypot(g.x - player.at.x, g.z - player.at.z) < 5.2) near = g.district;
+      restartAt = near;
+      if (near >= 0 && near !== restartOf) { restartOf = near; restart = 0; }
+      if (near >= 0 && near !== prompted) kit.hud.say(`Hold ${key(input, 'use')} to restart the generator`, 3);
+      prompted = near;
+      const working = near >= 0 && input.held('use') && player.mode === 'ground';
+      if (working) {
+        restart += dt;
+        const g = generators[near];
+        player.facing = Math.atan2(g.x - player.at.x, g.z - player.at.z);
+        if (Math.random() < dt * 22) particles.burst(g.x - 1, g.y + 1.4, g.z + (player.at.z > g.z ? 1.5 : -1.5), 2, 4, 0.4, 0.12, 2.8, 2, 0.9, -12);
+        if (!roused.has(near) && restart > 0.7) {
+          roused.add(near);
+          if (foes.call(g.building, player, 1 + (lit > 0 ? 1 : 0), lit > 1 || hard ? 1 : 0) > 0) { sound.play('door'); kit.hud.say('They heard the engine. More goons at the roof door.', 3); }
         }
-      } else if (stage === 'bell' && Math.hypot(player.x, player.z) < 4.6) {
-        target = -1;
+        if (restart >= RESTART_SECONDS) lightDistrict(near);
+      } else {
+        restart = Math.max(0, restart - dt * 0.35);
       }
-      if (target !== channelTarget) { channelTarget = target; channel = 0; }
-      if (target !== -2 && target !== promptFor) {
-        kit.hud.say(target === -1 ? `${useWord(input)} to ring the bell` : `${useWord(input)} to light the brazier`, 2.5);
+      sound.crank(working ? restart / RESTART_SECONDS + 0.02 : 0);
+
+      // ---- striking and throwing ------------------------------------------------------------
+      if (input.pressed('dash') && player.strikeWait <= 0 && player.mode !== 'reel') {
+        const target = foes.near(player.at, camYaw, 8.5);
+        player.strikeAt(target ? target.at : null, camYaw, input.move);
       }
-      promptFor = target;
-      const need = target === -1 ? BELL_SECONDS : LIGHT_SECONDS;
-      const channeling = target !== -2 && input.held('use');
-      if (channeling) {
-        channel += dt;
-        wantX *= 0.25;
-        wantZ *= 0.25;
-        if (Math.random() < dt * 30) {
-          const tx = target === -1 ? 0 : world.braziers[target].x;
-          const tz = target === -1 ? 0 : world.braziers[target].z;
-          const t = Math.random();
-          particles.emit({ x: lanternAt.x + (tx - lanternAt.x) * t, y: lanternAt.y + (2 - lanternAt.y) * t, z: lanternAt.z + (tz - lanternAt.z) * t, vx: 0, vy: 0.8, vz: 0, life: 0.5, size: 0.14, r: 2, g: 1.2, b: 0.5 });
-        }
-        if (channel >= need) {
-          channel = 0;
-          if (target === -1) {
-            stage = 'toll';
-            tollsDone = 0;
-            tollIn = 0;
-            score += Math.round(200 * pace);
-            kit.hud.say('The bell is waking. Stay close to it until the sixth toll.', 6);
-          } else {
-            light(target);
+      if (charges < MAX_BATARANGS) {
+        refill += dt;
+        if (refill >= BATARANG_SECONDS) { refill = 0; charges += 1; sound.play('ready'); }
+      }
+      if (input.pressed('secondary')) {
+        if (charges <= 0) sound.play('empty');
+        else {
+          charges -= 1;
+          player.throwing = 1;
+          sound.play('throw');
+          let foe: Foe | null = null;
+          let least = touch ? 0.42 : 0.3;
+          for (const f of foes.list) {
+            if (!f.used || f.state === 'down') continue;
+            scratch.set(f.at.x, f.at.y + 1.3, f.at.z).sub(camera.position);
+            const far = scratch.length();
+            const angle = scratch.angleTo(look);
+            if (far > THROW_RANGE + 6 || angle >= least) continue;
+            if (!city.clear(player.chest.x, player.chest.y, player.chest.z, f.at.x, f.at.y + 1.3, f.at.z)) continue;
+            least = angle;
+            foe = f;
           }
-        }
-      } else {
-        channel = Math.max(0, channel - dt * 2);
-      }
-      sound.channel(channeling ? channel / need + 0.01 : 0);
-
-      // Dash.
-      if (dashCharges < maxDash) {
-        dashRefill += dt;
-        if (dashRefill >= DASH_RECHARGE) { dashRefill = 0; dashCharges += 1; sound.play('ready'); }
-      } else {
-        dashRefill = 0;
-      }
-      if (input.pressed('dash') && dashCharges > 0 && dashTimer <= 0) {
-        dashCharges -= 1;
-        dashTimer = DASH_TIME;
-        if (want > 0.2) dashDirection.set(wantX / want, 0, wantZ / want); else dashDirection.set(Math.sin(facing), 0, Math.cos(facing));
-        invulnerable = Math.max(invulnerable, 0.38);
-        channel = 0;
-        sound.play('dash');
-      }
-      if (dashTimer > 0) {
-        dashTimer -= dt;
-        velocity.copy(dashDirection).multiplyScalar(DASH_SPEED);
-        for (let i = 0; i < 3; i += 1) {
-          particles.emit({ x: player.x + (Math.random() - 0.5) * 0.5, y: 0.4 + Math.random() * 1.1, z: player.z + (Math.random() - 0.5) * 0.5, vx: 0, vy: 0.2, vz: 0, life: 0.45, size: 0.3, r: robot.flameColor.r, g: robot.flameColor.g, b: robot.flameColor.b });
-        }
-      } else {
-        const ease = Math.min(1, dt * 12);
-        velocity.x += (wantX * SPEED - velocity.x) * ease;
-        velocity.z += (wantZ * SPEED - velocity.z) * ease;
-      }
-      player.x += velocity.x * dt;
-      player.z += velocity.z * dt;
-      world.resolve(player, RADIUS);
-      const speed = Math.hypot(velocity.x, velocity.z);
-      if (speed > 0.4) {
-        let turn = Math.atan2(velocity.x, velocity.z) - facing;
-        while (turn > Math.PI) turn -= Math.PI * 2;
-        while (turn < -Math.PI) turn += Math.PI * 2;
-        facing += turn * Math.min(1, dt * 12);
-      }
-
-      // Pulse.
-      if (input.pressed('primary')) {
-        if (energy >= PULSE_COST) {
-          energy -= PULSE_COST;
-          flash = kit.reducedMotion ? 0.25 : 1;
-          sound.play('pulse');
-          pulseAt(player.x, player.z, pulseRange);
-        } else {
-          sound.play('empty');
+          const drifting = balloons.nearest(camera.position, look, THROW_RANGE + 6, least);
+          const balloon = drifting ? drifting.balloon : null;
+          scratch.copy(camera.position).addScaledVector(look, 40).sub(player.chest);
+          batarangs.throwFrom(player.chest, scratch, balloon ? null : foe, balloon);
+          if (player.mode === 'ground' && player.speed < 2) player.facing = camYaw + Math.PI;
         }
       }
 
-      // The stages of the run.
-      if (stage === 'toll') {
-        tollIn -= dt;
-        if (tollIn <= 0) {
-          tollsDone += 1;
-          tollIn = TOLL_GAP;
-          world.toll();
-          sound.play('bell');
-          pulseAt(0, 0, 11);
-          events.shake(0.15);
-          if (tollsDone >= TOLLS) {
-            stage = 'hollow';
-            wisps.summonHollow(0, -HALF + 8, pace > 1 ? 8 : 6);
-            hollowWounds = 0;
-            sound.play('rumble');
-            kit.hud.say('The Hollow has come to the north gate. Pulse it when it is close, and dash clear of its ring.', 7);
-          }
+      // ---- moving -----------------------------------------------------------------------------
+      const gassed = Math.min(1, gas / 1.5);
+      player.update(step, input, camYaw, working ? 0.12 : 1, gassed * Math.sin(clock * 2.6) * 0.5);
+      if (player.mode === 'strike') {
+        for (const f of foes.list) {
+          if (!f.used || f.state === 'down' || player.struck.has(f.id)) continue;
+          if (Math.hypot(f.at.x - player.at.x, f.at.z - player.at.z) > 1.9 || Math.abs(f.at.y - player.at.y) > 2.2) continue;
+          player.struck.add(f.id);
+          land(f, player.at.x, player.at.z);
         }
-      } else if (stage === 'leave') {
-        if (player.z < -HALF - 1.3) {
-          score += Math.round((400 + Math.max(0, 420 - time) * 2 + health * 200) * pace);
-          progress = 1;
-          over = true;
-          sound.play('win');
-          kit.store.set(bestSlot(), Math.max(Math.floor(score), Number(kit.store.get(bestSlot())) || 0));
-          kit.end({
-            won: true,
-            title: 'The garden is lit',
-            reason: 'Six braziers burning, the bell rung, the Hollow broken, and you walked out by the north gate.',
-            results: [{ label: 'Time', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: `${lit} of 6` }, { label: 'Tolls outlasted', value: String(tollsDone) }],
-          });
-          return;
-        }
-      } else if (stage === 'endless') {
-        for (let i = 0; i < world.braziers.length; i += 1) {
-          const b = world.braziers[i];
-          if (!b.lit) continue;
-          burn[i] -= dt;
-          if (burn[i] <= 0) { b.lit = false; lit = world.braziers.filter((x) => x.lit).length; kit.hud.say('A brazier has burned out.', 3); }
-        }
-        score += lit * dt * 12 * pace;
       }
-      spawnIn -= dt;
-      if (spawnIn <= 0) spawn();
-      wisps.update(dt, clock, player.x, player.z, pace, damage, events);
 
-      // Progress never goes down.
-      let now = 0;
-      if (endless) now = 1 - Math.exp(-time / 240);
-      else if (stage === 'kindle') now = (lit / total) * 0.6;
-      else if (stage === 'bell') now = 0.6;
-      else if (stage === 'toll') now = 0.62 + (tollsDone / TOLLS) * 0.13;
-      else if (stage === 'hollow') now = 0.75 + Math.min(1, hollowWounds / Math.max(1, wisps.hollow.maxHp)) * 0.15;
-      else now = 0.9 + Math.min(0.09, (Math.max(0, -player.z - 20) / (HALF - 20)) * 0.09);
-      progress = Math.max(progress, now);
+      // ---- what is against him ----------------------------------------------------------------
+      foes.update(step, clock, player, foeEvents);
+      const touched = balloons.update(step, clock, player.chest, lit === 0 ? 0 : lit + (hard ? 2 : 1), 3 + lit * (hard ? 0.9 : 0.6));
+      if (touched) {
+        burst(touched);
+        gas = 4;
+        lastCause = 'gas';
+        hurt(0.13, touched.at.x, touched.at.z, 'gas');
+        sound.play('laugh', 0.8);
+      }
+      batarangs.update(step, batarangEvents);
+
+      const roof = player.grounded ? city.buildingAt(player.at.x, player.at.z) : null;
+      if (roof) {
+        if (roof.id !== lingerRoof) { lingerRoof = roof.id; linger = 0; lingerCalls = 0; warned = false; }
+        // Slower in a fight, and where there is a generator to restart.
+        linger += dt * (foes.hunting > 0 ? 0.5 : 1) * (roof.role === 'generator' ? 0.6 : 1);
+        if (!warned && linger > LINGER_SECONDS - 8) { warned = true; kit.hud.say('Torches on the stairs below. Do not stay on this roof.', 4); }
+        if (linger > LINGER_SECONDS + lingerCalls * 9) {
+          lingerCalls += 1;
+          if (foes.hunting < 5 && foes.call(roof, player, 2, lingerCalls > 1 ? 1 : 0) > 0) sound.play('door');
+        }
+      }
+      if (!player.grounded && player.at.y < FALL_MARK && player.mode !== 'reel' && time > fallWarned) {
+        fallWarned = time + 4;
+        kit.hud.say(`Too low! ${key(input, 'primary')} to grapple up`, 2);
+      }
+      laughIn -= dt;
+      if (laughIn <= 0) { laughIn = 26 + Math.random() * 20; sound.play('laugh', 0.45); }
+
+      // ---- the state of the run ---------------------------------------------------------------
+      progress = Math.max(progress, Math.min(0.97, lit * 0.3 + (restart / RESTART_SECONDS) * 0.12));
+      if (lit === 3) {
+        const far = Math.hypot(player.at.x - signal.at.x, player.at.z - signal.at.z);
+        progress = Math.max(progress, Math.min(0.99, 0.9 + 0.09 * Math.max(0, 1 - far / 120)));
+      }
 
       placeCamera(dt, false);
-      animate(dt, Math.min(1, speed / SPEED), channeling);
+      animate(step, working ? 1 : 0);
+      if (player.mode === 'reel') {
+        hero.hand.getWorldPosition(handAt);
+        line.draw(handAt, player.hook.x, player.hook.y, player.hook.z, player.lineOut);
+      } else line.hide();
+      if (player.mode === 'glide' && Math.random() < dt * player.speed * 1.4) {
+        const s = Math.random() < 0.5 ? -1 : 1;
+        particles.emit({ x: player.at.x + Math.cos(player.facing) * s * 2, y: player.at.y + 1, z: player.at.z - Math.sin(player.facing) * s * 2, vx: 0, vy: 0, vz: 0, life: 0.5, size: 0.12, r: 0.3, g: 0.38, b: 0.52 });
+      }
 
-      // Sound and the HUD.
-      let danger = 0;
-      if (wisps.hollow.active && !wisps.hollow.dying) danger = Math.max(0, 1 - Math.hypot(wisps.hollow.x - player.x, wisps.hollow.z - player.z) / 18);
-      sound.update(dt, { warmth: world.warmth, speed: Math.min(1, speed / SPEED), fire: nearestFire(), danger });
+      const danger = Math.min(1, foes.hunting / 3);
+      sound.update(dt, { wind: player.grounded ? 0 : Math.min(1, player.velocity.length() / 30), lit, danger, hum: humNear(), playing: true });
+      teach(input);
 
+      // ---- read-outs --------------------------------------------------------------------------
       const hud = kit.hud;
-      if (stage === 'kindle') hud.objective(`Light the braziers: ${lit} of ${total}`);
-      else if (stage === 'bell') hud.objective('Ring the bell at the centre of the garden');
-      else if (stage === 'toll') hud.objective(`Stay by the bell: toll ${tollsDone} of ${TOLLS}`);
-      else if (stage === 'hollow') hud.objective('Drive off the Hollow at the north gate');
-      else if (stage === 'leave') hud.objective('Leave through the north gate');
-      else hud.objective(`Keep the braziers burning: ${lit} alight`);
-      hud.meter('health', 'Casing', health);
-      hud.meter('pulse', 'Pulse', energy);
-      hud.meter('hollow', 'The Hollow', wisps.hollow.active && !wisps.hollow.dying ? wisps.hollow.hp / wisps.hollow.maxHp : null);
-      hud.counter('dash', 'Dash', String(dashCharges));
-      hud.counter('lit', 'Braziers', `${lit} / ${total}`);
+      hud.crosshair(true);
+      if (lit === 3) hud.objective('Reach the Bat-Signal on police headquarters');
+      else if (restartAt >= 0) hud.objective(`Restart the ${DISTRICTS[restartAt].name.replace('The ', '')} generator`);
+      else hud.objective(lit === 0 ? 'Restart the three rooftop generators' : `Restart the last ${lit === 1 ? 'two generators' : 'generator'}`);
+      hud.meter('health', 'Health', health);
+      hud.meter('batarang', 'Batarangs', (charges + (charges < MAX_BATARANGS ? refill / BATARANG_SECONDS : 0)) / MAX_BATARANGS);
+      hud.counter('lit', 'Districts', `${lit} / 3`);
       hud.counter('score', 'Score', String(Math.floor(score)));
 
-      const markers: Marker[] = [];
-      if (stage === 'kindle' || stage === 'endless') {
-        for (const b of world.braziers) if (!b.lit) markers.push({ x: b.x, y: 3.2, z: b.z, color: 'rgba(255, 176, 87, 0.95)' });
-      } else if (stage === 'bell' || stage === 'toll') {
-        markers.push({ x: 0, y: 7.6, z: 0, color: 'rgba(255, 224, 150, 0.95)', urgent: stage === 'bell' });
-      } else if (stage === 'hollow') {
-        markers.push({ x: wisps.hollow.x, y: 7.5, z: wisps.hollow.z, color: 'rgba(190, 150, 255, 0.95)', urgent: true });
-      } else {
-        markers.push({ x: 0, y: 5, z: -HALF - 1, color: 'rgba(170, 205, 255, 0.95)', urgent: true });
+      markers.length = 0;
+      if (lit === 3) markers.push({ x: signal.at.x, y: signal.at.y + 6, z: signal.at.z, color: 'rgba(255, 226, 140, 0.98)', urgent: true });
+      else for (const g of generators) if (!g.on) markers.push({ x: g.x, y: g.y + 6, z: g.z, color: 'rgba(255, 120, 92, 0.98)' });
+      alerts.length = 0;
+      for (const f of foes.list) {
+        if (!f.used || f.state === 'down' || f.state === 'laughing' || f.state === 'stunned') continue;
+        if (f.state === 'patrol' && f.alert < 0.08) continue;
+        if (f.at.distanceTo(player.at) > 60) continue;
+        alerts.push({ x: f.at.x, y: f.at.y + 2.35, z: f.at.z, level: f.state === 'patrol' ? f.alert : 1 });
       }
-      let ringAt: { x: number; y: number; z: number; progress: number } | null = null;
-      if (target !== -2 && channel > 0) {
-        ringAt = target === -1
-          ? { x: 0, y: 4, z: 0, progress: channel / BELL_SECONDS }
-          : { x: world.braziers[target].x, y: 3.2, z: world.braziers[target].z, progress: channel / LIGHT_SECONDS };
-      }
-      drawOverlay(hud.canvas, hud.layout(), { camera, markers, playerX: player.x, playerZ: player.z, health, hurt: hurtFlash, channel: ringAt, reducedMotion: kit.reducedMotion, time: clock });
+      // A balloon that is drifting after him gets the same warning as a goon.
+      for (const b of balloons.list) if (b.alive && b.loose && b.at.distanceTo(player.at) < 32) alerts.push({ x: b.at.x, y: b.at.y + b.size + 1, z: b.at.z, level: 1 });
+      drawOverlay(hud.canvas, hud.layout(), {
+        camera, markers, playerX: player.at.x, playerZ: player.at.z, health, hurt: hurtFlash, gas: gassed,
+        ledge: player.aimed ? { x: player.ledge.x, y: player.ledge.y, z: player.ledge.z, distance: 0 } : null,
+        alerts,
+        channel: restartAt >= 0 && restart > 0 ? { x: generators[restartAt].x, y: generators[restartAt].y + 3.4, z: generators[restartAt].z, progress: restart / RESTART_SECONDS } : null,
+        reducedMotion: kit.reducedMotion, time: clock,
+      });
 
-      if (health <= 0 && !over) {
-        over = true;
-        sound.play('lose');
-        sound.channel(0);
-        particles.burst(player.x, 1, player.z, 50, 5, 1.2, 0.4, 2, 0.7, 0.3, 1);
-        kit.store.set(bestSlot(), Math.max(Math.floor(score), Number(kit.store.get(bestSlot())) || 0));
-        const where: Record<Stage, string> = {
-          kindle: 'Your casing failed before every brazier was lit.',
-          bell: 'Your casing failed on the way to the bell.',
-          toll: 'Your casing failed while the bell was still tolling.',
-          hollow: 'The Hollow put your lantern out.',
-          leave: 'Your casing failed within sight of the gate.',
-          endless: 'The night ran longer than your lantern.',
-        };
-        kit.end({
-          won: false,
-          title: 'The dark closed in',
-          reason: where[stage],
-          results: endless
-            ? [{ label: 'Time held', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: String(lit) }]
-            : [{ label: 'Time', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: `${lit} of 6` }, { label: 'Tolls outlasted', value: String(tollsDone) }],
-        });
-      }
+      // ---- how it ends --------------------------------------------------------------------------
+      if (player.at.y < STREET) { lastCause = 'fall'; health = 0; fell = true; sound.play('heavy'); finish(false); }
+      else if (health <= 0) finish(false);
+      else if (lit === 3 && player.grounded && Math.abs(player.at.y - signal.at.y) < 1.5 && Math.hypot(player.at.x - signal.at.x, player.at.z - signal.at.z) < 5) finish(true);
     },
     idle(dt: number) {
-      // Title and end screens: the garden stays alive and the camera circles.
-      // No circling after a win: the robot is in the gateway and the camera would pass through its walls.
-      if (!(over && progress >= 1)) camYaw += dt * (started ? 0.12 : 0.07);
-      hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
-      velocity.set(0, 0, 0);
-      dashTimer = 0;
-      placeCamera(dt, false);
-      animate(dt, 0, false);
-      wisps.hover(clock);
-      sound.update(dt, { warmth: world.warmth, speed: 0, fire: nearestFire(), danger: 0 });
-      sound.channel(0);
+      // Title: he stands on the edge with the signal in the cloud. End: the city goes on without him.
+      hurtFlash = 0;
+      gas = 0;
+      player.velocity.set(0, 0, 0);
+      player.speed = 0;
+      if (!started) {
+        camYaw = (camera.aspect < 1 ? -0.12 : 0.16) + Math.sin(clock * 0.07) * 0.1;
+        camPitch = camera.aspect < 1 ? -0.06 : 0.16; // on an upright phone the signal shows over the menu
+      }
+      else if (!fell) camYaw += dt * 0.1;
+      if (fell) camera.updateMatrixWorld(true); else { player.mode = 'ground'; placeCamera(dt, false); }
+      animate(dt, 0);
+      line.hide();
+      balloons.update(dt, clock, scratch.set(player.at.x, -400, player.at.z), 0, 0);
+      sound.update(dt, { wind: 0.12, lit, danger: 0, hum: humNear(), playing: false });
+      sound.crank(0);
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
@@ -601,24 +604,32 @@ function setup(kit: Kit): Game {
         score: Math.max(0, Math.floor(score)),
         progress,
         health,
-        stats: { dashCharges: maxDash, pulseRange, hitsToFall: Math.round(1 / damage), moveSpeed: SPEED },
+        stats: {
+          moveSpeed: RUN, glideSpeed: GLIDE, grappleRange: GRAPPLE_RANGE, batarangs: MAX_BATARANGS, batarangsReady: charges,
+          strikeDamage: 1, hitsToFall: Math.ceil(1 / (foes.damage * (hard ? 1.35 : 1))), districtsLit: lit,
+        },
       };
     },
   };
-  camYaw = 0.5;
+
+  const s = city.start;
+  player.place(s.x, s.roof + 0.45, s.tiers[s.tiers.length - 1].z0 + 0.3, Math.PI);
+  player.perched = true;
+  camPitch = 0.16;
+  camYaw = -0.12;
+  signal.set(true);
   placeCamera(0, true);
   return game;
 }
 
 export const gameDefinition: GameDefinition = {
-  title: 'Lamplight',
-  tagline: 'Light the garden. Wake the bell. Leave by the gate.',
-  briefing: 'The old garden has gone dark, and something lives in the dark. Roll between the six braziers and light each one, ring the bell at the centre, then drive off what guards the north gate.',
-  theme: { accent: '#ffb057', ink: '#f3ead8', surface: '#0a0f1a' },
-  actions: { primary: 'Pulse', dash: 'Dash', use: 'Light' },
+  title: 'Gotham Blackout',
+  tagline: 'Three generators. One signal. Do not touch the street.',
+  briefing: 'The Joker has cut the power and strung laughing gas across the skyline. Glide and grapple over the roofs, restart a generator in each district, then reach the Bat-Signal.',
+  theme: { accent: '#ffd35c', ink: '#eef2fb', surface: '#0a0f1a' },
+  actions: { primary: 'Grapple', secondary: 'Batarang', jump: 'Glide', dash: 'Strike', use: 'Restart' },
   options: [
-    { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'standard', label: 'Standard' }, { id: 'hard', label: 'Hard' }] },
-    { id: 'mode', label: 'Mode', choices: [{ id: 'vigil', label: 'Vigil' }, { id: 'endless', label: 'Endless night' }] },
+    { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'patrol', label: 'Patrol' }, { id: 'dark', label: 'Dark Knight' }] },
   ],
   setup,
 };
