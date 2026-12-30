@@ -2,30 +2,40 @@
 // district generators, and get to the Bat-Signal once it burns again. The street
 // is the end of the run, and so is an empty health bar.
 //
+// A generator takes two power cells, which stand on roofs across the city and
+// glow on him while he carries them. Risks taken in the air build a charge, spent
+// on a shock or on a faster restart. Drones come after the first district, the
+// searchlight after the second, and the airship itself after the third.
+//
 // This file is the rules of the run and the camera. The plan of the city is in
 // city.ts and what is seen of it in skyline.ts; the Batman is hero.ts (his look)
 // and player.ts (his movement); foes.ts, balloons.ts and gear.ts hold the goons,
-// the laughing gas, and the generators, batarangs and signal.
+// the laughing gas, and the generators, batarangs and signal; cells.ts, drones.ts,
+// airship.ts and shock.ts the rest; and rules.ts the numbers and the difficulty.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Action, Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
+import { Airship, type Jammer, type ShipEvents } from './airship';
 import { createSound } from './audio';
 import { Balloons, CLOUD_RADIUS, type Balloon } from './balloons';
+import { Cells } from './cells';
 import { City, DISTRICTS, STREET } from './city';
+import { Drones, type DroneEvents, type Quarry } from './drones';
 import { Foes, type Foe, type FoeEvents } from './foes';
 import { Batarangs, buildGenerators, buildSignal, Line, THROW_RANGE, type BatarangEvents } from './gear';
 import { buildHero } from './hero';
-import { clearOverlay, drawOverlay, type Marker } from './overlay';
+import { clearOverlay, drawOverlay, NOTE_SECONDS, type Marker, type Note } from './overlay';
 import { Particles } from './particles';
 import { GLIDE, GRAPPLE_RANGE, Player, RUN, type PlayerEvents } from './player';
+import { CELL_HEALS, CELLS_NEEDED, COUNTED, GLARE, JAMMER_SHOCK, JAMMER_STRIKE, JAMMER_THROW, RESTART_BOOST, RESTART_BURN, RESTART_SECONDS, rulesFor, SHOCK_COST, SHOCK_REACH } from './rules';
+import { Shock } from './shock';
 import { buildSkyline, reflections } from './skyline';
 
-type Cause = 'thug' | 'gunner' | 'gas' | 'fall';
+type Cause = 'thug' | 'gunner' | 'gas' | 'fall' | 'drone' | 'grid';
 
-const RESTART_SECONDS = 6;
 const MAX_BATARANGS = 3;
 const BATARANG_SECONDS = 3.5;
 /** Standing on one roof this long brings the goons to it. */
@@ -34,10 +44,10 @@ const FALL_MARK = 16;
 
 const KEYS: Record<Action, [string, string, string]> = {
   primary: ['Left click', 'RT', 'Grapple'],
-  secondary: ['Right click', 'LT', 'Batarang'],
+  secondary: ['Right click', 'LT', 'Throw'],
   jump: ['Space', 'A', 'Glide'],
   dash: ['Shift', 'B', 'Strike'],
-  use: ['E', 'X', 'Restart'],
+  use: ['E', 'X', 'Power'],
 };
 
 function clockText(seconds: number): string {
@@ -65,6 +75,10 @@ function setup(kit: Kit): Game {
   const balloons = new Balloons(kit, scene, city, particles);
   const batarangs = new Batarangs(kit, scene, city, particles);
   const line = new Line(scene);
+  const cells = new Cells(kit, scene, city);
+  const drones = new Drones(kit, scene, city, particles);
+  const airship = new Airship(kit, scene, city, particles);
+  const shock = new Shock(scene, particles);
   const sound = createSound(kit);
 
   // ---- the run -------------------------------------------------------------------
@@ -84,7 +98,7 @@ function setup(kit: Kit): Game {
   let score = 0;
   let progress = 0;
   let health = 1;
-  let hard = false;
+  let rules = rulesFor({});
   let over = false;
   let fell = false;
   let started = false;
@@ -114,10 +128,38 @@ function setup(kit: Kit): Game {
   let laughIn = 20;
   let lesson = 0;
   let lessonAt = 0;
+  /** Power cells on him. */
+  let carrying = 0;
+  /** 0 to 1: what he can spend on a shock or a restart. */
+  let charge = 0;
+  let wrecked = 0;
+  let skims = 0;
+  /** The last fight, once the airship has moored: what is left of the grid, 1 to 0. */
+  let grid = 1;
+  let gridWarned = 0;
+  const blow = { x: 0, z: 0, level: 0 };
+  const notes: Note[] = [];
+  /** How far each balloon was a frame ago, and when it was last skimmed. */
+  const gaps = new Map<Balloon, number>();
+  const skimmed = new Map<Balloon, number>();
+  /** Help waits until this time, so it never talks over a notice. */
+  let quiet = 0;
+  const tell = (words: string, seconds: number): void => { kit.hud.say(words, seconds); quiet = time + seconds; };
+  /** Things said once a run, the first time they are of use. */
+  const told = new Set<string>();
+  const once = (id: string, words: string, seconds: number): void => { if (!told.has(id)) { told.add(id); tell(words, seconds); } };
+  const note = (words: string): void => { notes.unshift({ words, age: 0 }); if (notes.length > 3) notes.length = 3; };
 
   const key = (input: InputState, action: Action): string => KEYS[action][input.device === 'touch' ? 2 : input.device === 'gamepad' ? 1 : 0];
+  /** The same as the start of an instruction: a button on the screen is tapped. */
+  const press = (input: InputState, action: Action): string => `${input.device === 'touch' ? 'Tap ' : ''}${key(input, action)}`;
   const shakeBy = (amount: number) => { if (!kit.reducedMotion) shake = Math.max(shake, amount); };
-  const earn = (points: number) => { score += Math.round(points * (hard ? 1.5 : 1)); };
+  const earn = (points: number) => { score += Math.round(points * rules.score); };
+  const gain = (amount: number) => {
+    const before = charge;
+    charge = Math.min(1, charge + amount);
+    if (before < SHOCK_COST && charge >= SHOCK_COST) sound.play('charged');
+  };
   const nearness = (x: number, y: number, z: number, reach: number): number => Math.max(0, 1 - Math.hypot(x - camera.position.x, y - camera.position.y, z - camera.position.z) / reach);
 
   const playerEvents: PlayerEvents = {
@@ -138,23 +180,25 @@ function setup(kit: Kit): Game {
 
   const hurt = (amount: number, fromX: number, fromZ: number, cause: Cause) => {
     if (over || invulnerable > 0 || player.mode === 'strike') return;
-    health = Math.max(0, health - amount * (hard ? 1.35 : 1));
+    health = Math.max(0, health - amount * rules.hurt);
     lastCause = cause;
-    invulnerable = 0.7;
+    invulnerable = 1;
     hurtFlash = 1;
+    blow.x = fromX; blow.z = fromZ; blow.level = 1;
     shakeBy(0.4);
+    shock.flash(player.at.x, player.at.y + 2, player.at.z, 0xff4a30, 0.6);
     sound.play('hurt');
     const d = Math.hypot(player.at.x - fromX, player.at.z - fromZ) || 1;
     // A blow on a roof shoves him; it never throws him off one by itself.
     const shove = cause === 'gunner' ? 1.5 : 5;
-    player.knock(((player.at.x - fromX) / d) * shove, cause === 'gas' ? 3 : 0, ((player.at.z - fromZ) / d) * shove);
+    player.knock(((player.at.x - fromX) / d) * shove, cause === 'gas' ? 3 : cause === 'drone' && !player.grounded ? 4 : 0, ((player.at.z - fromZ) / d) * shove);
     particles.burst(player.at.x, player.at.y + 1.2, player.at.z, 12, 4, 0.4, 0.2, 2, 0.4, 0.2);
     restart = Math.max(0, restart - 0.6);
   };
 
   const foeEvents: FoeEvents = {
     hurt,
-    spotted(foe: Foe) { sound.play('spotted'); if (foe.kind === 'gunner' && time > 5) kit.hud.say('A gunner has you. Move when the red line stops.', 2.6); },
+    spotted(foe: Foe) { sound.play('spotted'); if (foe.kind === 'gunner' && time > 5) tell('A gunner has you. Move when the red line stops.', 2.6); },
     swing() { sound.play('swing'); },
     shot(foe: Foe) { sound.play('shot', 0.25 + nearness(foe.at.x, foe.at.y, foe.at.z, 60)); },
   };
@@ -165,16 +209,141 @@ function setup(kit: Kit): Game {
     shakeBy(result === 'hurt' ? 0.14 : 0.24);
     hitStop = kit.reducedMotion ? 0 : result === 'hurt' ? 0.04 : 0.08;
     sound.play(result === 'hurt' ? 'hit' : 'down');
+    shock.flash(foe.at.x, foe.at.y + 2, foe.at.z, 0xffe0b0, result === 'hurt' ? 0.25 : 0.5);
     if (result === 'hurt') return;
     downed += 1;
-    if (result === 'silent') { silent += 1; earn(120); kit.hud.say('Silent takedown', 1.4); } else earn(downed <= 40 ? 60 : 5);
+    gain(result === 'silent' ? 0.3 : 0.12);
+    if (result === 'silent') { silent += 1; earn(120); note('Silent takedown'); } else earn(downed <= 40 ? 60 : 5);
   };
 
   const burst = (balloon: Balloon) => {
     balloons.pop(balloon);
     sound.play('pop', 0.35 + nearness(balloon.at.x, balloon.at.y, balloon.at.z, 50));
     const caught = foes.gas(balloon.at.x, balloon.at.y, balloon.at.z, CLOUD_RADIUS + 1.5);
-    if (caught > 0) { earn(caught * 40); sound.play('laugh', 0.6); kit.hud.say(caught > 1 ? 'They breathed it in. Take them now.' : 'He breathed it in. Take him now.', 2.4); }
+    if (caught > 0) { earn(caught * 40); sound.play('laugh', 0.6); tell(caught > 1 ? 'They breathed it in. Take them now.' : 'He breathed it in. Take him now.', 2.4); }
+  };
+
+  // ---- drones, the airship and its jammers ------------------------------------------
+  const strikeQuarry = (quarry: Quarry, byHand: boolean) => {
+    const drone = drones.list.find((d) => d === quarry);
+    if (drone) {
+      drones.down(drone);
+      wrecked += 1;
+      earn(90);
+      gain(byHand ? 0.35 : 0.2);
+      note(byHand ? 'Drone struck down' : 'Drone down');
+      sound.play('wreck');
+      shock.flash(drone.at.x, drone.at.y, drone.at.z, 0xffa040, 0.8);
+      shakeBy(0.2);
+    }
+    const jammer = airship.jammers.find((j) => j === quarry);
+    if (jammer) damage(jammer, byHand ? JAMMER_STRIKE : JAMMER_THROW);
+    if (!byHand) return;
+    hitStop = kit.reducedMotion ? 0 : 0.06;
+    // Hit in the air, it throws him back up: he can glide on or strike the next.
+    player.bounce();
+    sound.play('boost');
+  };
+  const damage = (jammer: Jammer, blows: number) => {
+    let result: 'hurt' | 'broken' = 'hurt';
+    for (let n = 0; n < blows && jammer.alive; n += 1) result = airship.hit(jammer);
+    particles.burst(jammer.at.x, jammer.at.y, jammer.at.z, 18, 8, 0.4, 0.2, 3, 1.7, 0.5, -8);
+    shock.flash(jammer.at.x, jammer.at.y, jammer.at.z, 0xff9a40, result === 'broken' ? 1 : 0.4);
+    if (result === 'hurt') { sound.play('clang'); shakeBy(0.12); note('Jammer cracked'); return; }
+    sound.play('burst');
+    shakeBy(0.45);
+    earn(400);
+    gain(0.25);
+    grid = Math.min(1, grid + 0.1);
+    if (airship.left > 0) {
+      tell(airship.left === 1 ? 'One jammer left. They are sending everyone.' : 'A jammer is down. Two left, and more goons on the stairs.', 3.5);
+      reinforce();
+      return;
+    }
+    skyline.strain = 0;
+    signal.set(true);
+    sound.play('signal');
+    tell('The airship is burning. The signal is clear: get to the lamp.', 5);
+  };
+  /** The last fight sends more men and another drone each time a jammer breaks. */
+  const reinforce = () => {
+    const wave = 3 - airship.left;
+    drones.wanted = rules.drones[3] + wave;
+    const here = city.buildingAt(player.at.x, player.at.z);
+    if (here === city.signal && player.grounded) { if (foes.hunting < 6 && foes.call(city.signal, player, 1 + wave, rules.guards > 1 ? 1 : 0) > 0) sound.play('door'); }
+    else foes.garrison(city.signal, 1, wave > 1 ? 1 : 0);
+  };
+  const droneEvents: DroneEvents = {
+    hurt,
+    found(d) { sound.play('drone', 0.3 + nearness(d.at.x, d.at.y, d.at.z, 60)); once('drone', 'A drone. It calls goons to you, then lunges. Sidestep it, or lure it into a wall.', 5); },
+    glare(d) { sound.play('glare', 0.4 + nearness(d.at.x, d.at.y, d.at.z, 40)); },
+    lunge(d) { sound.play('lunge', 0.3 + nearness(d.at.x, d.at.y, d.at.z, 40)); },
+    crashed(d) { wrecked += 1; earn(140); gain(0.25); note('Drone wrecked itself'); sound.play('wreck', 0.4 + nearness(d.at.x, d.at.y, d.at.z, 50)); shock.flash(d.at.x, d.at.y, d.at.z, 0xffa040, 0.7); },
+  };
+  const shipEvents: ShipEvents = {
+    caught() {
+      sound.play('alarm');
+      shakeBy(0.15);
+      once('caught', 'The searchlight has you. Get behind a building, or put it out with a shock.', 5);
+      foes.tell(player.at, 48, 1);
+      drones.rouse();
+      const roof = player.grounded ? city.buildingAt(player.at.x, player.at.z) : null;
+      if (roof && foes.hunting < 5 && foes.call(roof, player, 1, 1) > 0) sound.play('door');
+    },
+    moored() {
+      signal.set(false);
+      skyline.strain = 0.2;
+      sound.play('horn');
+      shakeBy(0.3);
+      tell('It is jamming the signal and draining the grid. Throw at the three jammers, or leap out and strike them for three times the damage.', 6);
+      foes.garrison(city.signal, 1, 0);
+    },
+  };
+
+  /** His own charge let go at once: men fall, drones drop, balloons burst and the searchlight goes out. */
+  const fireShock = () => {
+    charge -= SHOCK_COST;
+    const p = player.chest;
+    shock.fire(p.x, p.y, p.z);
+    sound.play('shock');
+    shakeBy(0.3);
+    let caught = 0;
+    for (const f of foes.list) {
+      if (!f.used || f.state === 'down' || Math.hypot(f.at.x - p.x, (f.at.y + 1 - p.y) * 1.4, f.at.z - p.z) > SHOCK_REACH) continue;
+      foes.stun(f, 4);
+      particles.burst(f.at.x, f.at.y + 1.2, f.at.z, 8, 4, 0.5, 0.16, 0.8, 1.6, 3);
+      caught += 1;
+    }
+    for (const d of drones.list) if (d.alive && d.at.distanceTo(p) < SHOCK_REACH + 6) { drones.down(d); wrecked += 1; caught += 1; earn(70); sound.play('wreck', 0.6); }
+    for (const b of balloons.list) if (b.alive && b.at.distanceTo(p) < SHOCK_REACH - 3) { popped += 1; earn(15); burst(b); }
+    for (const j of airship.jammers) if (j.alive && j.at.distanceTo(p) < SHOCK_REACH + 2) { caught += 1; damage(j, JAMMER_SHOCK); }
+    if (airship.exposure > 0.05 || airship.locked > 0) { airship.shock(); note('Searchlight out'); }
+    if (caught > 1) note(`Shocked ${caught}`);
+  };
+
+  /** Passing close to a balloon at speed, without touching it, builds charge. */
+  const skim = (dt: number) => {
+    const fast = !player.grounded && player.velocity.length() > 11;
+    for (const b of balloons.list) {
+      if (!b.alive) continue;
+      const far = b.at.distanceTo(player.chest);
+      const before = gaps.get(b) ?? 99;
+      gaps.set(b, far);
+      // Counted as he comes away from it, so a skim is one he got away with.
+      if (!fast || far > b.size + 4.6 || far <= before || time - (skimmed.get(b) ?? -20) < 8) continue;
+      skimmed.set(b, time);
+      skims += 1;
+      gain(0.17);
+      earn(30);
+      note('Close call');
+      sound.play('skim');
+      for (let n = 0; n < 9; n += 1) {
+        const t = n / 9;
+        particles.emit({ x: b.at.x + (player.chest.x - b.at.x) * t, y: b.at.y + (player.chest.y - b.at.y) * t, z: b.at.z + (player.chest.z - b.at.z) * t, vx: player.velocity.x * 0.7, vy: player.velocity.y * 0.7, vz: player.velocity.z * 0.7, life: 0.45, size: 0.26, r: 0.8, g: 1.7, b: 3 });
+      }
+    }
+    // A long fast dive builds it too, slowly.
+    if (player.mode === 'glide' && player.velocity.length() > 22) gain(dt * 0.05);
   };
 
   const batarangEvents: BatarangEvents = {
@@ -184,6 +353,7 @@ function setup(kit: Kit): Game {
       const knocked = foe.state !== 'down' && (foe.hp <= 1 && foe.state !== 'patrol' && foe.kind === 'thug');
       if (knocked) land(foe, player.at.x, player.at.z); else foes.stun(foe, 3.2);
     },
+    quarry(quarry) { strikeQuarry(quarry, false); },
     balloon(balloon) { popped += 1; earn(25); burst(balloon); },
     wall(x, y, z) { sound.play('clink'); particles.burst(x, y, z, 6, 4, 0.25, 0.1, 2.4, 1.9, 1); },
   };
@@ -194,10 +364,15 @@ function setup(kit: Kit): Game {
     lit += 1;
     restart = 0;
     skyline.light(n);
-    health = Math.min(1, health + 0.35);
+    health = Math.min(1, health + 0.4);
     charges = MAX_BATARANGS;
+    carrying -= CELLS_NEEDED[lit - 1];
+    shock.flash(g.x, g.y + 4, g.z, DISTRICTS[n].colour, 1);
     earn(600 + Math.max(0, 240 - time * 0.5));
-    foes.pace = (hard ? 1.15 : 1) + lit * 0.1;
+    foes.pace = rules.pace + lit * 0.1;
+    drones.pace = rules.pace + lit * 0.08;
+    drones.wanted = rules.drones[lit];
+    if (lit >= rules.lampFrom && lit < 3) airship.search();
     particles.burst(g.x, g.y + 2.5, g.z, 70, 10, 1.3, 0.22, 3, 2.2, 1, -9);
     shakeBy(0.3);
     sound.play('power');
@@ -205,10 +380,11 @@ function setup(kit: Kit): Game {
     if (lit === generators.length) {
       signal.set(true);
       sound.play('signal');
-      foes.garrison(city.signal, hard ? 3 : 2, 2);
-      kit.hud.say('All three districts are lit, and the Bat-Signal burns over police headquarters. Get to it.', 6);
+      airship.moor(rules.jammer);
+      foes.garrison(city.signal, Math.max(1, rules.guards - 1), 1);
+      tell('All three districts are lit and the Bat-Signal burns. The airship is making for it. Go.', 6);
     } else {
-      kit.hud.say(`${DISTRICTS[n].name} is lit. The Joker is cutting balloons loose.`, 5);
+      tell(lit === rules.lampFrom ? `${DISTRICTS[n].name} is lit. The airship has its searchlight on: keep out of the beam.${lit === 2 ? ' The last generator takes three cells.' : ''}` : `${DISTRICTS[n].name} is lit. Balloons are being cut loose, and drones are up.${lit === 2 ? ' The last generator takes three cells.' : ''}`, 5.5);
       laughIn = 1.6;
     }
   };
@@ -220,7 +396,7 @@ function setup(kit: Kit): Game {
     line.hide();
     if (won) {
       progress = 1;
-      earn(1000 + health * 500 + Math.max(0, 420 - time) * 4);
+      earn(1000 + health * 500 + grid * 400 + Math.max(0, 480 - time) * 4);
       sound.play('win');
     } else {
       sound.play('lose');
@@ -230,15 +406,19 @@ function setup(kit: Kit): Game {
       gunner: 'You stayed in a gunner\'s line too long.',
       gas: 'One lungful of laughing gas too many.',
       fall: 'You hit the street. Gotham stays in the dark.',
+      drone: 'A drone ran you down.',
+      grid: 'The airship drained the grid before you could break its jammers.',
     };
     kit.end({
       won,
       title: won ? 'Gotham has its lights back' : lit > 0 ? `Lost with ${lit} of 3 districts lit` : 'The blackout holds',
-      reason: won ? 'Three districts lit, and you answered the signal.' : why[lastCause],
+      reason: won ? 'Three districts lit, the airship driven off, and you answered the signal.' : why[lastCause],
       results: [
         { label: 'Time', value: clockText(time) },
         { label: 'Districts lit', value: `${lit} of 3` },
         { label: 'Goons down', value: silent > 0 ? `${downed} (${silent} silent)` : String(downed) },
+        { label: 'Drones wrecked', value: String(wrecked) },
+        { label: 'Close calls', value: String(skims) },
         { label: 'Balloons popped', value: String(popped) },
       ],
     });
@@ -274,7 +454,8 @@ function setup(kit: Kit): Game {
     camera.position.copy(focus).addScaledVector(scratch, reach);
     hero.group.visible = reach > 1.25;
     const floor = city.ground(camera.position.x, camera.position.z, camera.position.y + 0.4) + 0.35;
-    if (camera.position.y < floor) camera.position.y = floor;
+    // On a roof it stays above the parapet, so looking up at the airship never drops it over the edge.
+    camera.position.y = Math.max(camera.position.y, floor, player.grounded ? player.at.y + 0.55 : floor);
     let roll = player.mode === 'glide' && !kit.reducedMotion ? -player.bank * 0.09 : 0;
     let yaw = camYaw;
     let pitch = camPitch;
@@ -308,6 +489,7 @@ function setup(kit: Kit): Game {
     skyline.update(dt, clock, focus);
     for (const g of generators) g.update(dt, clock, g.district === restartAt ? working * (0.3 + restart / RESTART_SECONDS) : 0, kit.reducedMotion, Math.hypot(g.x - camera.position.x, g.z - camera.position.z));
     signal.update(dt, clock);
+    shock.update(dt, player.at, started ? carrying : 0, kit.reducedMotion);
     // Smoke from the running generators, and paper and ash on the wind.
     for (const g of generators) {
       if (g.on && Math.random() < dt * 9 && Math.hypot(g.x - camera.position.x, g.z - camera.position.z) < 140) {
@@ -328,6 +510,10 @@ function setup(kit: Kit): Game {
     for (const g of generators) if (g.on) best = Math.max(best, nearness(g.x, g.y, g.z, 40));
     return best;
   };
+
+  const shipNear = (): number => airship.state === 'gone' ? 0 : nearness(airship.at.x, airship.at.y, airship.at.z, 130);
+  /** The jammers are down and the way to the lamp is clear. */
+  const freed = (): boolean => lit === 3 && (airship.state === 'flee' || airship.state === 'gone');
 
   // ---- drawing, with a soft glow on everything bright ---------------------------------
   let composer: EffectComposer | null = null;
@@ -350,17 +536,23 @@ function setup(kit: Kit): Game {
 
   /** A few lines of help, each when it is first of use. */
   const teach = (input: InputState) => {
-    if (time < lessonAt) return;
+    if (time < lessonAt || time < quiet) return;
     if (lesson === 0) {
       lesson = 1;
-      kit.hud.say(`${key(input, 'jump')} to leap, and again in the air to open the cape. Follow a red flare to a generator.`, 7);
+      tell(`${press(input, 'jump')} to leap, and again in the air to open the cape. Fly through the blue light below.`, 7);
     } else if (lesson === 2 && player.aimed) {
       lessonAt = time + 12;
-      kit.hud.say(`${key(input, 'primary')} to grapple to the bracketed ledge.`, 4);
-    } else if (lesson === 3) {
+      tell(`${press(input, 'primary')} to grapple to the bracketed ledge.`, 4);
+    } else if (lesson === 3 && carrying > 0) {
       lesson = 4;
-      lessonAt = time + 14;
-      kit.hud.say(`Forward dives, back climbs. ${key(input, 'secondary')} throws a batarang at balloons and goons.`, 6);
+      lessonAt = time + 12;
+      tell(`Forward dives, back climbs. ${press(input, 'secondary')} to send a batarang at a balloon or a goon.`, 6);
+    } else if (charge >= SHOCK_COST && !told.has('charge')) {
+      lessonAt = time + 6;
+      once('charge', `Charged. ${press(input, 'use')} to let off a shock, or save it to start a generator twice as fast.`, 6);
+    } else if (lesson === 4 && charge < SHOCK_COST && !told.has('skim')) {
+      lessonAt = time + 8;
+      once('skim', 'Fly close past balloons without touching them to build charge.', 5);
     }
   };
 
@@ -372,30 +564,42 @@ function setup(kit: Kit): Game {
     camera,
     render,
     start(options: RunOptions) {
-      hard = options.difficulty === 'dark';
+      rules = rulesFor(options);
       const s = city.start;
       player.place(s.x, s.roof, s.z + 5, Math.PI);
       camYaw = 0; camPitch = -0.12; camReach = 5.6; shake = 0;
       time = 0; score = 0; progress = 0; health = 1; over = false; fell = false; started = true;
       invulnerable = 0; hurtFlash = 0; gas = 0; lit = 0; restart = 0; restartAt = -1; restartOf = -1; roused.clear(); prompted = -1;
       charges = MAX_BATARANGS; refill = 0; linger = 0; lingerRoof = -1; lingerCalls = 0; warned = false; fallWarned = 0; hitStop = 0;
-      downed = 0; popped = 0; silent = 0; lastCause = 'thug'; laughIn = 24; lesson = 0; lessonAt = 0.4;
+      downed = 0; popped = 0; silent = 0; lastCause = 'thug'; laughIn = 24; lesson = 0; lessonAt = 0.4; quiet = 0;
+      carrying = 0; charge = 0; wrecked = 0; skims = 0; grid = 1; gridWarned = 0; blow.level = 0; notes.length = 0;
+      gaps.clear(); skimmed.clear(); told.clear();
+      drones.clear();
+      drones.pace = rules.pace;
+      drones.wanted = rules.drones[0];
+      airship.reset();
+      if (rules.lampFrom === 0) airship.search();
+      shock.clear();
+      foes.glare = 1;
       skyline.reset();
       signal.set(false);
       for (const g of generators) g.on = false;
       foes.clear();
-      foes.pace = hard ? 1.15 : 1;
+      foes.pace = rules.pace;
       balloons.reset();
       batarangs.clear();
       particles.clear();
       line.hide();
       sound.crank(0);
-      foes.garrison(city.generators[0], hard ? 3 : 2, 0);
-      foes.garrison(city.generators[1], hard ? 3 : 2, 1);
-      foes.garrison(city.generators[2], hard ? 3 : 2, 1);
+      foes.garrison(city.generators[0], rules.guards, 0);
+      foes.garrison(city.generators[1], rules.guards, 1);
+      foes.garrison(city.generators[2], rules.guards, 1);
+      // A man on every roof with a cell. The first one is alone, for learning on.
+      const stocked = cells.reset();
+      stocked.forEach((b, n) => foes.garrison(b, n % 3 === 2 ? 0 : 1, n % 3 === 2 ? 1 : 0));
       // A few roofs along the way have a man on them, different ones each night.
-      const roofs = city.buildings.filter((b) => b.role === 'plain' && Math.abs(b.i - 4) <= 3 && b.j > 0 && b.j < 7);
-      for (let n = 0; n < (hard ? 9 : 7) && roofs.length > 0; n += 1) {
+      const roofs = city.buildings.filter((b) => b.role === 'plain' && Math.abs(b.i - 4) <= 3 && b.j > 0 && b.j < 7 && !stocked.includes(b));
+      for (let n = 0; n < rules.strays && roofs.length > 0; n += 1) {
         const b = roofs.splice(Math.floor(Math.random() * roofs.length), 1)[0];
         foes.garrison(b, n % 3 === 0 ? 0 : 1, n % 3 === 0 ? 1 : 0);
       }
@@ -406,6 +610,9 @@ function setup(kit: Kit): Game {
       time += dt;
       invulnerable = Math.max(0, invulnerable - dt);
       hurtFlash = Math.max(0, hurtFlash - dt * 2.4);
+      blow.level = Math.max(0, blow.level - dt * 1.1);
+      for (const n of notes) n.age += dt;
+      while (notes.length > 0 && notes[notes.length - 1].age > NOTE_SECONDS) notes.pop();
       gas = Math.max(0, gas - dt);
       // A blow that lands holds the picture for a moment.
       const step = hitStop > 0 ? dt * 0.12 : dt;
@@ -415,7 +622,7 @@ function setup(kit: Kit): Game {
       // A mouse being captured can report one great leap: the first moments and any single wild step are held back.
       const calm = time < 0.25 ? 0 : 0.5;
       camYaw -= Math.max(-calm, Math.min(calm, input.look.x));
-      camPitch = Math.max(-1.25, Math.min(1.0, camPitch + Math.max(-calm, Math.min(calm, input.look.y))));
+      camPitch = Math.max(-1.25, Math.min(1.32, camPitch + Math.max(-calm, Math.min(calm, input.look.y))));
       if (player.mode === 'glide') camYaw -= input.move.x * 1.75 * dt;
       else if (input.device === 'touch') camYaw -= input.move.x * 0.9 * dt;
       aimLook();
@@ -427,17 +634,26 @@ function setup(kit: Kit): Game {
       if (player.grounded) for (const g of generators) if (!g.on && Math.abs(player.at.y - g.y) < 1.2 && Math.hypot(g.x - player.at.x, g.z - player.at.z) < 5.2) near = g.district;
       restartAt = near;
       if (near >= 0 && near !== restartOf) { restartOf = near; restart = 0; }
-      if (near >= 0 && near !== prompted) kit.hud.say(`Hold ${key(input, 'use')} to restart the generator`, 3);
+      const needed = CELLS_NEEDED[Math.min(lit, 2)];
+      const fuelled = carrying >= needed;
+      if (near >= 0 && near !== prompted) tell(fuelled ? `Hold ${key(input, 'use')} to restart the generator` : `This generator takes ${COUNTED[needed]} power cells. You have ${carrying}. Look for blue lights.`, 3.5);
       prompted = near;
-      const working = near >= 0 && input.held('use') && player.mode === 'ground';
+      const working = near >= 0 && fuelled && input.held('use') && player.mode === 'ground';
+      if (!(near >= 0 && fuelled) && input.pressed('use')) {
+        if (charge >= SHOCK_COST) fireShock();
+        else { sound.play('empty'); note('Not enough charge'); }
+      }
       if (working) {
-        restart += dt;
+        // His own charge runs the engine up faster while it lasts.
+        const jump = charge > 0;
+        charge = Math.max(0, charge - dt * RESTART_BURN);
+        restart += dt * (jump ? RESTART_BOOST : 1);
         const g = generators[near];
         player.facing = Math.atan2(g.x - player.at.x, g.z - player.at.z);
         if (Math.random() < dt * 22) particles.burst(g.x - 1, g.y + 1.4, g.z + (player.at.z > g.z ? 1.5 : -1.5), 2, 4, 0.4, 0.12, 2.8, 2, 0.9, -12);
         if (!roused.has(near) && restart > 0.7) {
           roused.add(near);
-          if (foes.call(g.building, player, 1 + (lit > 0 ? 1 : 0), lit > 1 || hard ? 1 : 0) > 0) { sound.play('door'); kit.hud.say('They heard the engine. More goons at the roof door.', 3); }
+          if (foes.call(g.building, player, 1 + (lit > 0 ? 1 : 0), lit > 1 || rules.guards > 2 ? 1 : 0) > 0) { sound.play('door'); tell('They heard the engine. More goons at the roof door.', 3); }
         }
         if (restart >= RESTART_SECONDS) lightDistrict(near);
       } else {
@@ -448,7 +664,18 @@ function setup(kit: Kit): Game {
       // ---- striking and throwing ------------------------------------------------------------
       if (input.pressed('dash') && player.strikeWait <= 0 && player.mode !== 'reel') {
         const target = foes.near(player.at, camYaw, 8.5);
-        player.strikeAt(target ? target.at : null, camYaw, input.move);
+        // In the air he goes for a drone or a jammer first, on a roof for a man.
+        let quarry: Quarry | null = null;
+        let least = player.grounded ? 9 : 13;
+        for (const list of [drones.list, airship.jammers]) {
+          for (const q of list) {
+            if (!q.alive) continue;
+            const far = q.at.distanceTo(player.chest);
+            if (far < least && scratch.copy(q.at).sub(camera.position).angleTo(look) < 0.75) { least = far; quarry = q; }
+          }
+        }
+        if (quarry && (!target || !player.grounded)) player.strikeAt(scratch.copy(quarry.at).setY(quarry.at.y - 1.1), camYaw, input.move, true);
+        else player.strikeAt(target ? target.at : null, camYaw, input.move);
       }
       if (charges < MAX_BATARANGS) {
         refill += dt;
@@ -472,10 +699,21 @@ function setup(kit: Kit): Game {
             least = angle;
             foe = f;
           }
+          let quarry: Quarry | null = null;
+          for (const list of [drones.list, airship.jammers]) {
+            for (const q of list) {
+              if (!q.alive) continue;
+              scratch.copy(q.at).sub(camera.position);
+              const angle = scratch.angleTo(look);
+              if (scratch.length() > THROW_RANGE + 6 || angle >= least || !city.clear(player.chest.x, player.chest.y, player.chest.z, q.at.x, q.at.y, q.at.z)) continue;
+              least = angle;
+              quarry = q;
+            }
+          }
           const drifting = balloons.nearest(camera.position, look, THROW_RANGE + 6, least);
           const balloon = drifting ? drifting.balloon : null;
           scratch.copy(camera.position).addScaledVector(look, 40).sub(player.chest);
-          batarangs.throwFrom(player.chest, scratch, balloon ? null : foe, balloon);
+          batarangs.throwFrom(player.chest, scratch, balloon || quarry ? null : foe, balloon, balloon ? null : quarry);
           if (player.mode === 'ground' && player.speed < 2) player.facing = camYaw + Math.PI;
         }
       }
@@ -490,11 +728,20 @@ function setup(kit: Kit): Game {
           player.struck.add(f.id);
           land(f, player.at.x, player.at.z);
         }
+        for (const list of [drones.list, airship.jammers]) {
+          for (const q of list) if (q.alive && !player.struck.has(q.id) && q.at.distanceTo(player.chest) < 2.5) { player.struck.add(q.id); strikeQuarry(q, true); }
+        }
       }
 
       // ---- what is against him ----------------------------------------------------------------
+      foes.glare = 1 + carrying * GLARE;
       foes.update(step, clock, player, foeEvents);
-      const touched = balloons.update(step, clock, player.chest, lit === 0 ? 0 : lit + (hard ? 2 : 1), 3 + lit * (hard ? 0.9 : 0.6));
+      drones.update(step, clock, player, camera.position, droneEvents);
+      // A drone that has him in sight tells the men below.
+      if (drones.hunting > 0) foes.tell(player.at, 30, dt * 0.8);
+      airship.update(step, clock, player, shipEvents, foes.glare);
+      const touched = balloons.update(step, clock, player.chest, lit === 0 ? 0 : lit + rules.adrift, 3 + lit * 0.6 * rules.pace);
+      skim(step);
       if (touched) {
         burst(touched);
         gas = 4;
@@ -503,13 +750,33 @@ function setup(kit: Kit): Game {
         sound.play('laugh', 0.8);
       }
       batarangs.update(step, batarangEvents);
+      const cell = cells.update(step, clock, player.chest, camera.position, carrying);
+      if (cell) {
+        cell.taken = true;
+        carrying += 1;
+        health = Math.min(1, health + CELL_HEALS);
+        earn(80);
+        gain(0.1);
+        sound.play('cell');
+        shock.flash(cell.at.x, cell.at.y + 1, cell.at.z, 0x3f8cff, 0.9);
+        particles.burst(cell.at.x, cell.at.y, cell.at.z, 34, 8, 0.8, 0.22, 0.6, 1.4, 3.2);
+        note('Power cell');
+        if (carrying === 1) once('cell', 'One power cell. A generator takes two. Torches find you sooner while you carry them.', 5);
+        else if (carrying === needed) once('cells', 'Two cells. Follow a red flare to a generator.', 3.5);
+      }
+      if (airship.state === 'jam') {
+        grid = Math.max(0, grid - step / rules.grid);
+        skyline.strain = Math.min(1, 0.2 + (1 - grid) * 0.8);
+        if (gridWarned === 0 && grid < 0.4) { gridWarned = 1; sound.play('alarm'); tell('The grid is failing. Break the jammers.', 3); }
+        else if (gridWarned === 1 && grid < 0.15) { gridWarned = 2; sound.play('alarm'); tell('Seconds of power left.', 3); }
+      }
 
       const roof = player.grounded ? city.buildingAt(player.at.x, player.at.z) : null;
       if (roof) {
         if (roof.id !== lingerRoof) { lingerRoof = roof.id; linger = 0; lingerCalls = 0; warned = false; }
         // Slower in a fight, and where there is a generator to restart.
         linger += dt * (foes.hunting > 0 ? 0.5 : 1) * (roof.role === 'generator' ? 0.6 : 1);
-        if (!warned && linger > LINGER_SECONDS - 8) { warned = true; kit.hud.say('Torches on the stairs below. Do not stay on this roof.', 4); }
+        if (!warned && linger > LINGER_SECONDS - 8) { warned = true; tell('Torches on the stairs below. Do not stay on this roof.', 4); }
         if (linger > LINGER_SECONDS + lingerCalls * 9) {
           lingerCalls += 1;
           if (foes.hunting < 5 && foes.call(roof, player, 2, lingerCalls > 1 ? 1 : 0) > 0) sound.play('door');
@@ -517,14 +784,15 @@ function setup(kit: Kit): Game {
       }
       if (!player.grounded && player.at.y < FALL_MARK && player.mode !== 'reel' && time > fallWarned) {
         fallWarned = time + 4;
-        kit.hud.say(`Too low! ${key(input, 'primary')} to grapple up`, 2);
+        tell(`Too low! ${press(input, 'primary')} to grapple up`, 2);
       }
       laughIn -= dt;
       if (laughIn <= 0) { laughIn = 26 + Math.random() * 20; sound.play('laugh', 0.45); }
 
       // ---- the state of the run ---------------------------------------------------------------
-      progress = Math.max(progress, Math.min(0.97, lit * 0.3 + (restart / RESTART_SECONDS) * 0.12));
-      if (lit === 3) {
+      progress = Math.max(progress, Math.min(0.9, lit * 0.25 + (lit < 3 ? (Math.min(carrying, needed) / needed) * 0.12 + (restart / RESTART_SECONDS) * 0.1 : 0)));
+      if (airship.state === 'jam') progress = Math.max(progress, 0.77 + (3 - airship.left) * 0.05);
+      if (freed()) {
         const far = Math.hypot(player.at.x - signal.at.x, player.at.z - signal.at.z);
         progress = Math.max(progress, Math.min(0.99, 0.9 + 0.09 * Math.max(0, 1 - far / 120)));
       }
@@ -540,23 +808,32 @@ function setup(kit: Kit): Game {
         particles.emit({ x: player.at.x + Math.cos(player.facing) * s * 2, y: player.at.y + 1, z: player.at.z - Math.sin(player.facing) * s * 2, vx: 0, vy: 0, vz: 0, life: 0.5, size: 0.12, r: 0.3, g: 0.38, b: 0.52 });
       }
 
-      const danger = Math.min(1, foes.hunting / 3);
-      sound.update(dt, { wind: player.grounded ? 0 : Math.min(1, player.velocity.length() / 30), lit, danger, hum: humNear(), playing: true });
+      const danger = Math.min(1, (foes.hunting + drones.hunting) / 3);
+      sound.update(dt, { wind: player.grounded ? 0 : Math.min(1, player.velocity.length() / 30), lit, danger, hum: humNear(), ship: shipNear(), peak: airship.state === 'jam', playing: true });
       teach(input);
 
       // ---- read-outs --------------------------------------------------------------------------
       const hud = kit.hud;
       hud.crosshair(true);
-      if (lit === 3) hud.objective('Reach the Bat-Signal on police headquarters');
+      if (freed()) hud.objective('Reach the Bat-Signal');
+      else if (airship.state === 'jam') hud.objective('Break the jammers over the signal');
+      else if (lit === 3) hud.objective('Get to the Bat-Signal');
+      else if (carrying < CELLS_NEEDED[lit]) hud.objective(`Find ${COUNTED[CELLS_NEEDED[lit] - carrying]}${carrying > 0 ? ' more' : ''} power cell${CELLS_NEEDED[lit] - carrying > 1 ? 's' : ''}`);
       else if (restartAt >= 0) hud.objective(`Restart the ${DISTRICTS[restartAt].name.replace('The ', '')} generator`);
-      else hud.objective(lit === 0 ? 'Restart the three rooftop generators' : `Restart the last ${lit === 1 ? 'two generators' : 'generator'}`);
+      else hud.objective(lit === 2 ? 'Take the cells to the last generator' : 'Take the cells to a generator');
       hud.meter('health', 'Health', health);
       hud.meter('batarang', 'Batarangs', (charges + (charges < MAX_BATARANGS ? refill / BATARANG_SECONDS : 0)) / MAX_BATARANGS);
+      hud.meter('charge', 'Charge', charge);
+      hud.meter('grid', 'Grid', airship.state === 'jam' ? grid : null);
       hud.counter('lit', 'Districts', `${lit} / 3`);
+      hud.counter('cells', 'Cells', lit === 3 ? null : `${carrying} / ${CELLS_NEEDED[lit]}`);
+      hud.counter('jammers', 'Jammers', airship.state === 'jam' ? String(airship.left) : null);
       hud.counter('score', 'Score', String(Math.floor(score)));
 
       markers.length = 0;
-      if (lit === 3) markers.push({ x: signal.at.x, y: signal.at.y + 6, z: signal.at.z, color: 'rgba(255, 226, 140, 0.98)', urgent: true });
+      if (airship.state === 'jam') { for (const j of airship.jammers) if (j.alive) markers.push({ x: j.at.x, y: j.at.y + 2.4, z: j.at.z, color: 'rgba(255, 170, 84, 0.98)', urgent: true }); }
+      else if (lit === 3) markers.push({ x: signal.at.x, y: signal.at.y + 6, z: signal.at.z, color: 'rgba(255, 226, 140, 0.98)', urgent: true });
+      else if (carrying < CELLS_NEEDED[lit]) for (const c of cells.nearest(player.at, time < 12 ? 1 : 3)) markers.push({ x: c.at.x, y: c.at.y + 2.6, z: c.at.z, color: 'rgba(124, 178, 255, 0.98)', block: true });
       else for (const g of generators) if (!g.on) markers.push({ x: g.x, y: g.y + 6, z: g.z, color: 'rgba(255, 120, 92, 0.98)' });
       alerts.length = 0;
       for (const f of foes.list) {
@@ -567,18 +844,21 @@ function setup(kit: Kit): Game {
       }
       // A balloon that is drifting after him gets the same warning as a goon.
       for (const b of balloons.list) if (b.alive && b.loose && b.at.distanceTo(player.at) < 32) alerts.push({ x: b.at.x, y: b.at.y + b.size + 1, z: b.at.z, level: 1 });
+      for (const d of drones.list) if (d.alive && d.state !== 'roam' && d.state !== 'dazed' && d.at.distanceTo(player.at) < 55) alerts.push({ x: d.at.x, y: d.at.y + 1.3, z: d.at.z, level: 1 });
       drawOverlay(hud.canvas, hud.layout(), {
         camera, markers, playerX: player.at.x, playerZ: player.at.z, health, hurt: hurtFlash, gas: gassed,
         ledge: player.aimed ? { x: player.ledge.x, y: player.ledge.y, z: player.ledge.z, distance: 0 } : null,
         alerts,
         channel: restartAt >= 0 && restart > 0 ? { x: generators[restartAt].x, y: generators[restartAt].y + 3.4, z: generators[restartAt].z, progress: restart / RESTART_SECONDS } : null,
+        blow: blow.level > 0 ? blow : null, exposure: airship.exposure, notes,
         reducedMotion: kit.reducedMotion, time: clock,
       });
 
       // ---- how it ends --------------------------------------------------------------------------
       if (player.at.y < STREET) { lastCause = 'fall'; health = 0; fell = true; sound.play('heavy'); finish(false); }
       else if (health <= 0) finish(false);
-      else if (lit === 3 && player.grounded && Math.abs(player.at.y - signal.at.y) < 1.5 && Math.hypot(player.at.x - signal.at.x, player.at.z - signal.at.z) < 5) finish(true);
+      else if (grid <= 0) { lastCause = 'grid'; finish(false); }
+      else if (freed() && player.grounded && Math.abs(player.at.y - signal.at.y) < 1.5 && Math.hypot(player.at.x - signal.at.x, player.at.z - signal.at.z) < 5) finish(true);
     },
     idle(dt: number) {
       // Title: he stands on the edge with the signal in the cloud. End: the city goes on without him.
@@ -595,7 +875,8 @@ function setup(kit: Kit): Game {
       animate(dt, 0);
       line.hide();
       balloons.update(dt, clock, scratch.set(player.at.x, -400, player.at.z), 0, 0);
-      sound.update(dt, { wind: 0.12, lit, danger: 0, hum: humNear(), playing: false });
+      airship.update(dt, clock, player, null, 1);
+      sound.update(dt, { wind: 0.12, lit, danger: 0, hum: humNear(), ship: shipNear() * 0.5, peak: false, playing: false });
       sound.crank(0);
       clearOverlay(kit.hud.canvas);
     },
@@ -606,7 +887,8 @@ function setup(kit: Kit): Game {
         health,
         stats: {
           moveSpeed: RUN, glideSpeed: GLIDE, grappleRange: GRAPPLE_RANGE, batarangs: MAX_BATARANGS, batarangsReady: charges,
-          strikeDamage: 1, hitsToFall: Math.ceil(1 / (foes.damage * (hard ? 1.35 : 1))), districtsLit: lit,
+          strikeDamage: 1, hitsToFall: Math.ceil(1 / (foes.damage * rules.hurt)), districtsLit: lit,
+          cellsCarried: carrying, charge: Math.round(charge * 100), shockRange: SHOCK_REACH, dronesUp: drones.wanted, jammersLeft: airship.left, gridLeft: Math.round(grid * 100),
         },
       };
     },
@@ -625,11 +907,11 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Gotham Blackout',
   tagline: 'Three generators. One signal. Do not touch the street.',
-  briefing: 'The Joker has cut the power and strung laughing gas across the skyline. Glide and grapple over the roofs, restart a generator in each district, then reach the Bat-Signal.',
+  briefing: 'The Joker has cut the power and strung laughing gas across the skyline. Glide and grapple over the roofs, take power cells to a generator in each district, then break the airship that guards the Bat-Signal.',
   theme: { accent: '#ffd35c', ink: '#eef2fb', surface: '#0a0f1a' },
-  actions: { primary: 'Grapple', secondary: 'Batarang', jump: 'Glide', dash: 'Strike', use: 'Restart' },
+  actions: { primary: 'Grapple', secondary: 'Throw', jump: 'Glide', dash: 'Strike', use: 'Power' },
   options: [
-    { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'patrol', label: 'Patrol' }, { id: 'dark', label: 'Dark Knight' }] },
+    { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'first', label: 'Easy' }, { id: 'patrol', label: 'Normal' }, { id: 'dark', label: 'Hard' }] },
   ],
   setup,
 };

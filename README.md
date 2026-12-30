@@ -1,4 +1,21 @@
-# Tokies game template
+# Gotham Blackout
+
+A 3D rooftop game for the browser, built on the Tokies game template. Glide and grapple across a dark city, carry
+power cells to three generators, and break the airship that guards the signal. A run takes about 3 to 6 minutes.
+
+| Action | Keyboard and mouse | Controller | Touch |
+| --- | --- | --- | --- |
+| Move, look | WASD, mouse | sticks | left thumb, drag |
+| Grapple | Left click | RT | Grapple |
+| Throw a batarang | Right click | LT | Throw |
+| Leap, then glide | Space | A | Glide |
+| Strike | Shift | B | Strike |
+| Restart a generator, or let off a shock | E | X | Power |
+
+To install, preview and rebuild, see "Run it" below; the finished site is in `dist/` and can be served from any
+folder of a static host. The design, the numbers and the test results are in [DESIGN.md](DESIGN.md).
+
+## The template
 
 A Vite + Three.js starting point for the browser games that launch on Tokies.
 A game built on it runs in a sandboxed frame with no network, generates everything
@@ -8,7 +25,7 @@ One kit serves every kind of game. The brief of each job says which kind it is b
 (an adventure, an arcade game, a joke game, a puzzle, a calm place, or whatever its
 creator described) and with that how long a run is, how it ends and what it is scored on.
 
-The sample game is Lamplight: a lamplighter crossing a fogbound ruin at night.
+The template's own sample, Lamplight, is replaced here by Gotham Blackout.
 
 ## Run it
 

@@ -82,14 +82,15 @@ export class Player {
   }
 
   /** Begins a strike towards a point, or straight ahead. */
-  strikeAt(target: THREE.Vector3 | null, yaw: number, move: { x: number; y: number }): void {
+  strikeAt(target: THREE.Vector3 | null, yaw: number, move: { x: number; y: number }, lift = false): void {
     this.strikeWait = STRIKE_WAIT;
     this.strikeLeft = STRIKE_TIME;
     this.struck.clear();
     this.lineOut = 0;
     if (target) {
       this.push.subVectors(target, this.at);
-      if (this.grounded) this.push.y = 0;
+      // At something in the air he leaves the roof for it.
+      if (lift) this.grounded = false; else if (this.grounded) this.push.y = 0;
       const far = this.push.length();
       // Never past the target: the strike ends where he stands.
       this.strikeLeft = Math.min(STRIKE_TIME * 1.6, Math.max(0.08, (far - 0.8) / STRIKE_SPEED));
@@ -101,6 +102,16 @@ export class Player {
     }
     this.mode = 'strike';
     this.events.strike();
+  }
+
+  /** Springs off something he has just broken in the air: up again, and free to act at once. */
+  bounce(): void {
+    this.mode = 'air';
+    this.grounded = false;
+    this.strikeLeft = 0;
+    this.strikeWait = 0;
+    this.grappleWait = 0;
+    this.velocity.set(this.push.x * 9, 13, this.push.z * 9);
   }
 
   private turnTo(angle: number, rate: number): void {

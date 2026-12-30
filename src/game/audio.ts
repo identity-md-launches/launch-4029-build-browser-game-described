@@ -5,7 +5,8 @@ import type { Kit } from '../platform/kit/types';
 
 export type SoundName =
   | 'jump' | 'cape' | 'fold' | 'land' | 'heavy' | 'fire' | 'latch' | 'boost' | 'empty' | 'throw' | 'clink'
-  | 'strike' | 'hit' | 'down' | 'pop' | 'laugh' | 'spotted' | 'swing' | 'shot' | 'hurt' | 'power' | 'district' | 'signal' | 'ready' | 'door' | 'win' | 'lose';
+  | 'strike' | 'hit' | 'down' | 'pop' | 'laugh' | 'spotted' | 'swing' | 'shot' | 'hurt' | 'power' | 'district' | 'signal' | 'ready' | 'door' | 'win' | 'lose'
+  | 'cell' | 'shock' | 'skim' | 'drone' | 'glare' | 'lunge' | 'wreck' | 'clang' | 'burst' | 'horn' | 'charged' | 'alarm';
 
 export interface SoundState {
   /** 0 to 1: speed through the air. */
@@ -16,6 +17,10 @@ export interface SoundState {
   danger: number;
   /** 0 to 1: how near a running generator is. */
   hum: number;
+  /** 0 to 1: how near the airship is. */
+  ship: number;
+  /** The last fight: the music drives. */
+  peak: boolean;
   /** False on the title and end screens: the music thins out. */
   playing: boolean;
 }
@@ -115,6 +120,21 @@ export function createSound(kit: Kit): Sound {
   mains.connect(mainsGain).connect(dry);
   mains.start();
 
+  // The airship's engines: two notes a little apart, beating against each other.
+  const shipFilter = ctx.createBiquadFilter();
+  shipFilter.type = 'lowpass';
+  shipFilter.frequency.value = 210;
+  const shipGain = ctx.createGain();
+  shipGain.gain.value = 0;
+  for (const pitch of [48, 51.3]) {
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.value = pitch;
+    osc.connect(shipFilter);
+    osc.start();
+  }
+  shipFilter.connect(shipGain).connect(dry);
+
   const tone = (type: OscillatorType, from: number, to: number, at: number, length: number, peak: number, echo = 0.25, attack = 0.006) => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -211,10 +231,11 @@ export function createSound(kit: Kit): Sound {
       padFilter.frequency.setTargetAtTime(300 + s.lit * 190 + s.danger * 260, now, 0.8);
       padGain.gain.setTargetAtTime(s.playing ? 0.026 + s.lit * 0.004 : 0.034, now, 1);
       mainsGain.gain.setTargetAtTime(s.hum * 0.05, now, 0.2);
+      shipGain.gain.setTargetAtTime(s.ship * 0.13, now, 0.4);
 
       // Sixteen quavers to a pair of bars, worked out a little ahead of time.
       if (nextAt < now - 0.5) nextAt = now + 0.05;
-      const quaver = s.danger > 0.3 ? 0.21 : 0.245;
+      const quaver = s.peak ? 0.185 : s.danger > 0.3 ? 0.21 : 0.245;
       while (nextAt < now + 0.14) {
         const bar = Math.floor(step / 8) % 4;
         const beat = step % 8;
@@ -225,7 +246,8 @@ export function createSound(kit: Kit): Sound {
           bow(note(root + FIGURE[beat]), nextAt, quaver * 0.95, strong ? 0.12 : 0.07, 520 + s.danger * 900 + s.lit * 120);
           if (s.lit > 0 && beat % 2 === 0) bow(note(root + 12 + FIGURE[(beat + 3) % 8]), nextAt, quaver * 1.6, 0.03 + s.lit * 0.008, 900 + s.lit * 260);
           if (s.lit > 1 && (step % 32) >= 16 && beat % 4 === 0) tone('triangle', note(LINE[Math.floor(step / 4) % 8]), note(LINE[Math.floor(step / 4) % 8]), nextAt, 1.5, 0.05, 1, 0.06);
-          if (beat === 0 || (s.danger > 0.3 && (beat === 3 || beat === 6))) { tone('sine', 92, 38, nextAt, 0.34, 0.3 + s.danger * 0.16, 0.2, 0.004); hush('lowpass', 320, 90, nextAt, 0.16, 0.16, 0.2); }
+          if (s.peak && beat % 4 === 0) bow(note(root + 24 + FIGURE[(beat + Math.floor(step / 8)) % 8]), nextAt, quaver * 3.6, 0.075, 2400);
+          if (beat === 0 || ((s.danger > 0.3 || s.peak) && (beat === 3 || beat === 6))) { tone('sine', 92, 38, nextAt, 0.34, 0.3 + s.danger * 0.16, 0.2, 0.004); hush('lowpass', 320, 90, nextAt, 0.16, 0.16, 0.2); }
           if (s.danger > 0.3 && beat % 2 === 1) hush('bandpass', 3800, 3000, nextAt, 0.05, 0.05, 0.1, 0.002);
         }
         step += 1;
@@ -273,6 +295,18 @@ export function createSound(kit: Kit): Sound {
         hush('bandpass', 260, 1500, now, 1.8, 0.24, 0.6, 0.9, 1);
       } else if (name === 'ready') { tone('sine', note(36), note(36), now, 0.14, 0.05, 0.3); }
       else if (name === 'door') { hush('lowpass', 900, 160, now, 0.22, 0.55, 0.6, 0.002); tone('square', 74, 52, now, 0.16, 0.18, 0.5, 0.002); }
+      else if (name === 'cell') { [12, 19, 24, 31].forEach((n, i) => tone('triangle', note(n + 12), note(n + 12), now + i * 0.055, 0.5, 0.13, 0.7, 0.004)); hush('highpass', 2400, 6000, now, 0.3, 0.08, 0.4, 0.05); }
+      else if (name === 'shock') { tone('sawtooth', 900, 46, now, 0.42, 0.3, 0.5, 0.002); hush('bandpass', 5200, 300, now, 0.5, 0.7, 0.6, 0.002, 0.7); tone('sine', 88, 26, now, 0.7, 0.6, 0.3, 0.003); }
+      else if (name === 'skim') { hush('bandpass', 1400, 5200, now, 0.2, 0.3, 0.3, 0.05, 4); tone('sine', note(31), note(38), now + 0.03, 0.22, 0.1, 0.5); }
+      else if (name === 'charged') { tone('triangle', note(24), note(24), now, 0.18, 0.12, 0.5); tone('triangle', note(31), note(31), now + 0.09, 0.4, 0.12, 0.7); }
+      else if (name === 'drone') { tone('square', 620, 900, now, 0.13, 0.08 * l, 0.5); tone('square', 620, 900, now + 0.17, 0.13, 0.08 * l, 0.5); }
+      else if (name === 'glare') tone('sawtooth', 240, 1250, now, 0.75, 0.13 * l, 0.3, 0.2);
+      else if (name === 'lunge') { hush('bandpass', 2600, 420, now, 0.42, 0.55 * l, 0.3, 0.01, 1.4); tone('sawtooth', 760, 190, now, 0.4, 0.12 * l, 0.3); }
+      else if (name === 'wreck') { hush('lowpass', 4200, 160, now, 0.5, 0.75 * l, 0.5, 0.002); tone('square', 320, 40, now, 0.32, 0.24 * l, 0.4, 0.002); for (let i = 0; i < 4; i += 1) tone('triangle', 1900 - i * 310, 900, now + 0.05 + i * 0.06, 0.16, 0.08 * l, 0.6, 0.002); }
+      else if (name === 'clang') { tone('triangle', 720, 690, now, 0.7, 0.26, 0.8, 0.002); tone('triangle', 1130, 1100, now, 0.5, 0.14, 0.8, 0.002); hush('bandpass', 2600, 900, now, 0.12, 0.5, 0.3, 0.002); }
+      else if (name === 'burst') { tone('sine', 96, 22, now, 1.1, 0.8, 0.5, 0.003); hush('lowpass', 3600, 90, now, 1.2, 0.9, 0.7, 0.003); for (let i = 0; i < 6; i += 1) hush('bandpass', 1800 + i * 240, 500, now + 0.18 + i * 0.1, 0.1, 0.22, 0.6, 0.004, 2); }
+      else if (name === 'horn') { for (const n of [0, 6, 12]) bow(note(n), now, 2.6, 0.15, 1100); tone('sawtooth', 58, 55, now, 2.4, 0.16, 0.6, 0.25); }
+      else if (name === 'alarm') { for (let i = 0; i < 3; i += 1) tone('square', 466, 440, now + i * 0.24, 0.15, 0.09, 0.6); }
       else if (name === 'win') { [0, 7, 12, 16, 19, 24, 28].forEach((n, i) => bow(note(n + 12), now + i * 0.11, 3.6, 0.13, 3000)); tone('sine', 62, 36, now, 1.4, 0.5, 0.4); }
       else { [12, 8, 3, 0].forEach((n, i) => bow(note(n), now + i * 0.28, 2.1, 0.17, 800)); tone('sine', 66, 26, now, 1.6, 0.5, 0.4); laugh(now + 1.2, 0.32); }
     },

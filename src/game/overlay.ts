@@ -10,7 +10,10 @@ import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
 import { hudRoom, keepClear } from './hudroom';
 
-export interface Marker { x: number; y: number; z: number; color: string; urgent?: boolean }
+export interface Marker { x: number; y: number; z: number; color: string; urgent?: boolean; /** A power cell is a block, a place is a diamond. */ block?: boolean }
+/** A few words that rise under the crosshair when he has earned something. `age` is in seconds. */
+export interface Note { words: string; age: number }
+export const NOTE_SECONDS = 1.3;
 
 export interface OverlayState {
   camera: THREE.PerspectiveCamera;
@@ -28,6 +31,11 @@ export interface OverlayState {
   alerts: Array<{ x: number; y: number; z: number; level: number }>;
   /** Where the restarting ring goes and how full it is, or null. */
   channel: { x: number; y: number; z: number; progress: number } | null;
+  /** The way the last blow came from, and how fresh it is (1 falling to 0), or null. */
+  blow: { x: number; z: number; level: number } | null;
+  /** 0 to 1: how nearly the searchlight has him. */
+  exposure: number;
+  notes: Note[];
   reducedMotion: boolean;
   time: number;
 }
@@ -40,6 +48,17 @@ const placed: number[] = [];
 export function clearOverlay(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext('2d');
   if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+/** A word or two on a dark backing, so it reads over anything. */
+function label(ctx: CanvasRenderingContext2D, words: string, x: number, y: number, color: string, alpha: number): void {
+  const half = ctx.measureText(words).width / 2 + 8;
+  ctx.globalAlpha = Math.max(0, alpha);
+  ctx.fillStyle = 'rgba(8, 12, 20, 0.6)';
+  ctx.fillRect(x - half, y - 10, half * 2, 20);
+  ctx.fillStyle = color;
+  ctx.fillText(words, x, y + 0.5);
+  ctx.globalAlpha = 1;
 }
 
 export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state: OverlayState): void {
@@ -181,10 +200,13 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       const size = 6 * pulse;
       ctx.globalAlpha = Math.min(1, 0.35 + distance / 40);
       ctx.beginPath();
-      ctx.moveTo(sx, sy - size);
-      ctx.lineTo(sx + size, sy);
-      ctx.lineTo(sx, sy + size);
-      ctx.lineTo(sx - size, sy);
+      if (marker.block) ctx.rect(sx - size * 0.62, sy - size, size * 1.24, size * 2);
+      else {
+        ctx.moveTo(sx, sy - size);
+        ctx.lineTo(sx + size, sy);
+        ctx.lineTo(sx, sy + size);
+        ctx.lineTo(sx - size, sy);
+      }
       ctx.closePath();
       ctx.fill();
       ctx.fillStyle = 'rgba(240, 236, 226, 0.9)';
@@ -284,6 +306,40 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
     ctx.stroke();
     ctx.fillStyle = ctx.strokeStyle;
     ctx.fillText(found ? '!' : '?', p.x, p.y + 0.5);
+  }
+
+  // Round the crosshair: where the last blow came from, the searchlight closing on him, and what he has just earned.
+  const my = h / 2;
+  if (state.blow && state.blow.level > 0.02) {
+    const from = Math.atan2(state.blow.x - state.playerX, -(state.blow.z - state.playerZ)) - heading - Math.PI / 2;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = `rgba(255, 84, 64, ${(state.blow.level * 0.95).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(w / 2, my, 64, from - 0.42, from + 0.42);
+    ctx.stroke();
+  }
+  if (state.exposure > 0.03) {
+    const found = state.exposure >= 1;
+    ctx.lineCap = 'butt';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(8, 10, 16, 0.6)';
+    ctx.beginPath();
+    ctx.arc(w / 2, my, 38, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    const tone = found ? 'rgba(255, 84, 64, 1)' : 'rgba(255, 208, 96, 1)';
+    ctx.strokeStyle = tone;
+    ctx.beginPath();
+    ctx.arc(w / 2, my, 38, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * state.exposure);
+    ctx.stroke();
+    label(ctx, found ? 'Caught in the light' : 'Searchlight', w / 2, my - 54, tone, 1);
+  }
+  let row = 0;
+  for (const n of state.notes) {
+    const t = n.age / NOTE_SECONDS;
+    label(ctx, n.words, w / 2, my + 58 + row * 22 - (state.reducedMotion ? 0 : t * 12), 'rgba(150, 226, 255, 1)', Math.min(1, (1 - t) * 3));
+    row += 1;
   }
   ctx.restore();
 

@@ -5,13 +5,14 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Kit } from '../platform/kit/types';
 import type { Balloon } from './balloons';
 import { DISTRICTS, type Building, type City } from './city';
+import type { Quarry } from './drones';
 import type { Foe } from './foes';
 import type { Particles } from './particles';
 import { glowTexture, grainMaps, signalTexture } from './textures';
 
 // ---- batarangs -----------------------------------------------------------------
-interface Flight { on: boolean; at: THREE.Vector3; way: THREE.Vector3; left: number; foe: Foe | null; balloon: Balloon | null; spin: number }
-export interface BatarangEvents { foe(foe: Foe): void; balloon(balloon: Balloon): void; wall(x: number, y: number, z: number): void }
+interface Flight { on: boolean; at: THREE.Vector3; way: THREE.Vector3; left: number; foe: Foe | null; balloon: Balloon | null; quarry: Quarry | null; spin: number }
+export interface BatarangEvents { foe(foe: Foe): void; balloon(balloon: Balloon): void; quarry(quarry: Quarry): void; wall(x: number, y: number, z: number): void }
 export const THROW_RANGE = 46;
 const THROW_SPEED = 52;
 
@@ -35,7 +36,7 @@ export class Batarangs {
       mesh.visible = false;
       scene.add(mesh);
       this.meshes.push(mesh);
-      this.flights.push({ on: false, at: new THREE.Vector3(), way: new THREE.Vector3(), left: 0, foe: null, balloon: null, spin: 0 });
+      this.flights.push({ on: false, at: new THREE.Vector3(), way: new THREE.Vector3(), left: 0, foe: null, balloon: null, quarry: null, spin: 0 });
     }
   }
 
@@ -44,7 +45,7 @@ export class Batarangs {
     for (const m of this.meshes) m.visible = false;
   }
 
-  throwFrom(from: THREE.Vector3, way: THREE.Vector3, foe: Foe | null, balloon: Balloon | null): void {
+  throwFrom(from: THREE.Vector3, way: THREE.Vector3, foe: Foe | null, balloon: Balloon | null, quarry: Quarry | null): void {
     const f = this.flights.find((x) => !x.on);
     if (!f) return;
     f.on = true;
@@ -53,6 +54,7 @@ export class Batarangs {
     f.left = THROW_RANGE + 6;
     f.foe = foe;
     f.balloon = balloon;
+    f.quarry = quarry;
   }
 
   update(dt: number, events: BatarangEvents): void {
@@ -63,14 +65,15 @@ export class Batarangs {
       const go = THROW_SPEED * dt;
       if (f.foe && (!f.foe.used || f.foe.state === 'down')) f.foe = null;
       if (f.balloon && !f.balloon.alive) f.balloon = null;
-      if (f.foe || f.balloon) {
-        if (f.foe) this.to.copy(f.foe.at).setY(f.foe.at.y + 1.35); else if (f.balloon) this.to.copy(f.balloon.at);
+      if (f.quarry && !f.quarry.alive) f.quarry = null;
+      if (f.foe || f.balloon || f.quarry) {
+        if (f.foe) this.to.copy(f.foe.at).setY(f.foe.at.y + 1.35); else if (f.balloon) this.to.copy(f.balloon.at); else if (f.quarry) this.to.copy(f.quarry.at);
         this.to.sub(f.at);
         const far = this.to.length();
         if (far <= go + 0.7) {
           f.on = false;
           mesh.visible = false;
-          if (f.foe) events.foe(f.foe); else if (f.balloon) events.balloon(f.balloon);
+          if (f.foe) events.foe(f.foe); else if (f.balloon) events.balloon(f.balloon); else if (f.quarry) events.quarry(f.quarry);
           return;
         }
         f.way.copy(this.to).multiplyScalar(1 / far);

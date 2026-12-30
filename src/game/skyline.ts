@@ -12,6 +12,8 @@ export interface Skyline {
   moon: THREE.DirectionalLight;
   /** 0 to 1 for each district: how much of it is lit. */
   readonly lit: number[];
+  /** 0 to 1: how near the grid is to failing. The city browns out and stutters with it. */
+  strain: number;
   /** Starts the lights of a district coming back, spreading from a point. */
   light(district: number): void;
   reset(): void;
@@ -463,14 +465,19 @@ export function buildSkyline(kit: Kit, scene: THREE.Scene, city: City): Skyline 
       if (!kit.reducedMotion && age < 0.9 && Math.sin(age * 34 + lamp.seed) < -0.1) level *= 0.25;
       else if (age > 4) level = 0.97 + 0.03 * Math.sin(time * 1.3 + lamp.seed);
     }
+    if (skyline.strain > 0 && level > 0) {
+      const dip = kit.reducedMotion ? 0.5 : Math.sin(time * 7 + lamp.seed * 1.7) + Math.sin(time * 2.3 + lamp.seed) > 0.9 ? 1 : 0.35;
+      level *= 1 - skyline.strain * 0.85 * dip;
+    }
     lamp.material.emissiveIntensity = level * lamp.full;
   };
 
-  return {
+  const skyline: Skyline = {
     moon,
     lit,
+    strain: 0,
     light(district) { since[district] = 0; },
-    reset() { since.fill(-1); lit.fill(0); },
+    reset() { since.fill(-1); lit.fill(0); skyline.strain = 0; },
     update(dt, time, focus) {
       sky.uTime.value = time;
       dome.position.copy(focus);
@@ -503,4 +510,5 @@ export function buildSkyline(kit: Kit, scene: THREE.Scene, city: City): Skyline 
       for (const m of [carBody, heads, tails, beams]) m.instanceMatrix.needsUpdate = true;
     },
   };
+  return skyline;
 }

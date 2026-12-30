@@ -62,6 +62,8 @@ export class Foes {
   /** Scales how hard and how fast they hit: set by the difficulty and by how many districts are lit. */
   pace = 1;
   damage = 0.14;
+  /** Above 1 when he gives off light: torches find him sooner and from further off. */
+  glare = 1;
   private models: Model[] = [];
   private rounds: Round[] = [];
   private tracers: THREE.InstancedMesh;
@@ -220,6 +222,23 @@ export class Foes {
     return null;
   }
 
+  /** Word of where he is reaches everyone near: from a drone overhead, a little at a time, or all at once. */
+  tell(at: THREE.Vector3, reach: number, amount: number): void {
+    for (const f of this.list) if (f.used && f.state === 'patrol' && f.at.distanceTo(at) < reach) f.alert = Math.min(1, f.alert + amount);
+  }
+
+  /** Frees a man who is out of sight and out of the way, so there is always someone to answer a call. */
+  private relieve(kind: FoeKind, prey: Prey): void {
+    if (this.list.some((f) => f.kind === kind && !f.used)) return;
+    let pick: Foe | null = null;
+    let most = 85;
+    for (const f of this.list) {
+      const far = f.at.distanceTo(prey.at);
+      if (f.kind === kind && f.state === 'patrol' && far > most) { most = far; pick = f; }
+    }
+    if (pick) { pick.used = false; this.models[pick.id].group.visible = false; }
+  }
+
   /** Sets men walking a roof. */
   garrison(b: Building, thugs: number, gunners: number): void {
     const region = b.tiers[b.tiers.length - 1];
@@ -240,7 +259,9 @@ export class Foes {
     for (let n = 0; n < thugs + gunners; n += 1) {
       const x = main ? b.door.x + (n % 2) * 1.2 : prey.at.x > b.x ? region.x0 + 1.5 : region.x1 - 1.5;
       const z = main ? b.door.z + Math.floor(n / 2) * 1.2 : prey.at.z > b.z ? region.z0 + 1.5 : region.z1 - 1.5;
-      const f = this.spawn(n < thugs - swap ? 'thug' : 'gunner', region, x, z, n);
+      const kind: FoeKind = n < thugs - swap ? 'thug' : 'gunner';
+      this.relieve(kind, prey);
+      const f = this.spawn(kind, region, x, z, n);
       if (!f) continue;
       f.state = 'hunt';
       f.alert = 1;
@@ -370,9 +391,9 @@ export class Foes {
         let off = toward - f.facing;
         while (off > Math.PI) off -= Math.PI * 2;
         while (off < -Math.PI) off += Math.PI * 2;
-        const lit = sees && far < SIGHT && Math.abs(off) < CONE && dy > -6 && dy < 7;
+        const lit = sees && far < SIGHT * (0.6 + this.glare * 0.4) && Math.abs(off) < CONE && dy > -6 && dy < 7;
         const heard = sees && prey.grounded && far < 3.6 && Math.hypot(prey.velocity.x, prey.velocity.z) > 5;
-        f.alert = Math.max(0, Math.min(1, f.alert + (lit ? dt * (far < 8 ? 3.4 : 1.9) * this.pace : heard ? dt * 1.6 : -dt * 0.4)));
+        f.alert = Math.max(0, Math.min(1, f.alert + (lit ? dt * (far < 8 ? 3.4 : 1.9) * this.pace * this.glare : heard ? dt * 1.6 : -dt * 0.4)));
         if (f.alert >= 1) {
           f.state = 'hunt';
           f.timer = 0.35;
